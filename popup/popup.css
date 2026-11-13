@@ -71,10 +71,12 @@ body {
 }
 
 body.is-window,
-body.is-sidepanel {
+body.is-sidepanel,
+body.is-pwa {
   width: 100vw !important;
   height: 100vh !important;
-  min-width: 320px !important;
+  height: 100dvh !important;
+  min-width: 280px !important;
   min-height: 100% !important;
   max-width: none !important;
   max-height: none !important;
@@ -89,6 +91,22 @@ body.is-sidepanel {
   position: relative;
 }
 
+body.is-pwa .app-container {
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 760px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+@media (min-width: 768px) {
+  body.is-pwa .app-container {
+    border-left: 1px solid var(--border-color);
+    border-right: 1px solid var(--border-color);
+    box-shadow: var(--shadow-md);
+  }
+}
+
 body.is-window .resize-handle,
 body.is-window .resize-bar-bottom,
 body.is-window #btnToggleFullHeight,
@@ -96,8 +114,43 @@ body.is-window #btnPopout,
 body.is-sidepanel .resize-handle,
 body.is-sidepanel .resize-bar-bottom,
 body.is-sidepanel #btnToggleFullHeight,
-body.is-sidepanel #btnSidePanel {
+body.is-sidepanel #btnSidePanel,
+body.is-pwa .resize-handle,
+body.is-pwa .resize-bar-bottom,
+body.is-pwa #btnToggleFullHeight,
+body.is-pwa #btnSidePanel,
+body.is-pwa #btnPopout,
+body.is-pwa #btnSettings,
+body.is-pwa .nav-tab[data-tab="tabAdd"],
+body.is-pwa .nav-tab[data-tab="tabBatch"],
+body.is-pwa .nav-tab[data-tab="tabEmacs"],
+body.is-pwa .bm-btn.edit,
+body.is-pwa .bm-btn.delete {
   display: none !important;
+}
+
+/* Mobile-friendly touch sizing in Web PWA mode */
+body.is-pwa .bm-actions {
+  opacity: 1;
+}
+
+body.is-pwa .nav-tab {
+  padding: 11px 6px;
+  font-size: 12.5px;
+  gap: 6px;
+}
+
+body.is-pwa .group-row {
+  padding: 10px 12px;
+}
+
+body.is-pwa .bm-btn {
+  padding: 5px 9px;
+  font-size: 12px;
+}
+
+body.is-pwa .app-footer {
+  padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Bottom Edge Vertical Resize Bar (drag height freely) */

@@ -59,21 +59,29 @@ Esta extensão conecta seus navegadores favoritos diretamente à base de favorit
    - **Alça de Redimensionamento no Canto Inferior Direito:** Arraste o canto inferior direito do popup para ajustar largura e altura (até o limite de 800x600 px permitido pelos navegadores). A extensão memoriza suas dimensões preferidas automaticamente.
    - **Janela Destacada (Botão ⤢ Pop-out):** Clique no botão `⤢` no cabeçalho para abrir a extensão em uma janela nativa independente do sistema operacional, sem limite de tamanho (tela cheia, monitor secundário ou lado a lado com o Emacs) e sem fechar ao clicar fora.
 
+9. 📱 **Web App / PWA Mobile via GitHub Pages (Modo Leitura Offline):**
+   - A mesma interface funciona como **PWA instalável no celular** (Android e iOS) direto pelo GitHub Pages (`https://wagnermarques.github.io/fzl-emacs-extension/`).
+   - Busca automaticamente o arquivo [`bookmarks.sql`](https://raw.githubusercontent.com/wagnermarques/fzl-emacs/trunk-main/bookmarks/bookmarks.sql) do repositório `fzl-emacs` (sem precisar dar push neste repositório!) e salva em cache local + Service Worker (`popup/sw.js`) para funcionar mesmo offline.
+   - Adapta automaticamente a tela para celular, exibindo as abas de **Search** e **Groups** em tela cheia com alternância de tema (`🌓`).
+
 ---
 
 ## 📂 Estrutura do Projeto
 
 ```text
 fzl-emacs-bookmarks/
+├── index.html                 # Redirecionamento raiz para GitHub Pages / PWA
 ├── manifest.json              # Manifesto V3 universal
 ├── manifest.chromium.json     # Manifesto otimizado para Chromium/Chrome/Brave com Key fixa
 ├── manifest.firefox.json      # Manifesto otimizado para Firefox com Gecko ID
 ├── background/
 │   └── background.js          # Service worker / background script (Native & HTTP bridge)
 ├── popup/
-│   ├── popup.html             # Interface principal
+│   ├── popup.html             # Interface principal (Extensão + PWA)
 │   ├── popup.css              # Estilos Material Dark / Light (100% offline, zero-CDN)
-│   └── popup.js               # Lógica interativa de busca, adição, abas e Emacs
+│   ├── popup.js               # Lógica interativa (Extensão local + parser SQL para PWA)
+│   ├── manifest.webmanifest   # Manifesto PWA instalável no celular
+│   └── sw.js                  # Service Worker para cache offline do PWA
 ├── options/
 │   ├── options.html           # Tela de configurações e diagnósticos
 │   ├── options.css            # Estilos da tela de configurações

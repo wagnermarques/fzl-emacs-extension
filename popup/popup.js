@@ -1,13 +1,27 @@
 /**
- * popup.js - Interactive UI controller for FZL Emacs Buku Extension
- * Portable between Chromium and Firefox.
+ * popup.js - Interactive UI controller for FZL Emacs Buku Extension & Mobile PWA
+ * Portable between Chromium, Firefox, and Static Web PWA (GitHub Pages).
  */
 
 const browserAPI = globalThis.browser || globalThis.chrome;
+const isExtensionEnv = Boolean(browserAPI && browserAPI.runtime && browserAPI.runtime.id);
+const isWebPWA = !isExtensionEnv;
+
+const GITHUB_SQL_URLS = [
+  "https://raw.githubusercontent.com/wagnermarques/fzl-emacs/trunk-main/bookmarks/bookmarks.sql",
+  "https://raw.githubusercontent.com/wagnermarques/fzl-emacs/main/bookmarks/bookmarks.sql",
+];
+const PWA_SQL_CACHE_KEY = "fzl_buku_sql_cache";
+const PWA_SYNC_TIME_KEY = "fzl_buku_sql_sync_time";
+const THEME_STORAGE_KEY = "fzl_buku_theme";
 
 // State
 let allBookmarks = [];
 let allTags = [];
+let pwaBookmarks = [];
+let pwaTags = [];
+let pwaOnlineSync = false;
+let pwaLastSyncTime = null;
 let currentFilterTag = "all";
 let currentTabInfo = null;
 let systemStatus = null;
@@ -20,6 +34,7 @@ const toastBar = document.getElementById("toastBar");
 const footerStatus = document.getElementById("footerStatus");
 const bookmarkTotalBadge = document.getElementById("bookmarkTotalBadge");
 const emacsStatusBadge = document.getElementById("emacsStatusBadge");
+const btnThemeToggle = document.getElementById("btnThemeToggle");
 const btnSettings = document.getElementById("btnSettings");
 const btnSidePanel = document.getElementById("btnSidePanel");
 const btnPopout = document.getElementById("btnPopout");
@@ -91,10 +106,242 @@ const hubTotalBookmarks = document.getElementById("hubTotalBookmarks");
 const hubBackendMode = document.getElementById("hubBackendMode");
 
 // -----------------------------------------------------------------------------
+// Cross-Environment Navigation & PWA SQL Sync Helpers
+// -----------------------------------------------------------------------------
+
+function openUrl(url, { inCurrentTab = false, background = false } = {}) {
+  if (!url) return;
+  if (isExtensionEnv && browserAPI.tabs) {
+    if (inCurrentTab) {
+      browserAPI.tabs.update({ url });
+    } else {
+      browserAPI.tabs.create({ url, active: !background });
+    }
+    return;
+  }
+
+  if (inCurrentTab) {
+    window.location.href = url;
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+function parseBookmarksSql(sqlText) {
+  if (!sqlText) return [];
+  const lines = sqlText.split(/\r?\n/);
+  const byUrl = new Map();
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith("INSERT")) continue;
+    const valIdx = line.indexOf("VALUES(");
+    if (valIdx === -1 || !line.endsWith(");")) continue;
+
+    let inner = line.slice(valIdx + 7, -2);
+    inner = inner
+      .replace(/'\|\|char\(10\)\|\|'/g, "\n")
+      .replace(/'\|\|char\(13\)\|\|'/g, "\r");
+
+    const fields = [];
+    let i = 0;
+    const n = inner.length;
+    while (i < n) {
+      if (inner[i] === "'") {
+        let val = "";
+        i++; // skip opening quote
+        while (i < n) {
+          if (inner[i] === "'") {
+            if (i + 1 < n && inner[i + 1] === "'") {
+              val += "'";
+              i += 2;
+            } else {
+              i++; // skip closing quote
+              break;
+            }
+          } else {
+            val += inner[i];
+            i++;
+          }
+        }
+        fields.push(val);
+        if (i < n && inner[i] === ",") i++;
+      } else {
+        let nextComma = inner.indexOf(",", i);
+        if (nextComma === -1) nextComma = n;
+        const rawVal = inner.slice(i, nextComma).trim();
+        fields.push(rawVal === "NULL" ? "" : rawVal);
+        i = nextComma + 1;
+      }
+    }
+
+    if (fields.length >= 4) {
+      const url = fields[0] || "";
+      if (!url) continue;
+      const title = fields[1] || url;
+      const rawTags = fields[2] || "";
+      const desc = fields[3] || "";
+      const flags = parseInt(fields[4] || "0", 10) || 0;
+      const tags = Array.from(
+        new Set(
+          rawTags
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean)
+        )
+      ).sort();
+
+      byUrl.set(url, {
+        url,
+        title,
+        tags,
+        description: desc,
+        flags,
+      });
+    }
+  }
+
+  let autoId = 1;
+  const list = Array.from(byUrl.values()).map((bm) => ({
+    id: autoId++,
+    ...bm,
+  }));
+  return list.reverse(); // Match SQLite ORDER BY id DESC
+}
+
+function buildPwaTags(bookmarks) {
+  const counts = new Map();
+  bookmarks.forEach((bm) => {
+    (bm.tags || []).forEach((tag) => {
+      counts.set(tag, (counts.get(tag) || 0) + 1);
+    });
+  });
+
+  return Array.from(counts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+async function loadPwaDatabase(forceRefresh = false) {
+  let sqlText = null;
+  pwaOnlineSync = false;
+
+  for (const baseUrl of GITHUB_SQL_URLS) {
+    try {
+      const fetchUrl = forceRefresh ? `${baseUrl}?t=${Date.now()}` : baseUrl;
+      const res = await fetch(fetchUrl, {
+        cache: forceRefresh ? "no-store" : "default",
+      });
+      if (res.ok) {
+        const text = await res.text();
+        if (text && text.includes("bookmarks")) {
+          sqlText = text;
+          pwaOnlineSync = true;
+          pwaLastSyncTime = new Date().toISOString();
+          try {
+            localStorage.setItem(PWA_SQL_CACHE_KEY, sqlText);
+            localStorage.setItem(PWA_SYNC_TIME_KEY, pwaLastSyncTime);
+          } catch (storageErr) {
+            console.warn("Failed to cache SQL in localStorage:", storageErr);
+          }
+          break;
+        }
+      }
+    } catch (err) {
+      console.warn("GitHub SQL fetch failed for", baseUrl, err);
+    }
+  }
+
+  if (!sqlText) {
+    try {
+      sqlText = localStorage.getItem(PWA_SQL_CACHE_KEY);
+      pwaLastSyncTime = localStorage.getItem(PWA_SYNC_TIME_KEY);
+    } catch (storageErr) {
+      console.warn("Failed to read cached SQL:", storageErr);
+    }
+  }
+
+  if (!sqlText) {
+    throw new Error("Unable to load bookmarks from GitHub or offline cache.");
+  }
+
+  pwaBookmarks = parseBookmarksSql(sqlText);
+  pwaTags = buildPwaTags(pwaBookmarks);
+}
+
+function handlePwaBackend(action, data = {}) {
+  if (action === "ping" || action === "status") {
+    return {
+      success: true,
+      action: "ping",
+      pwa_mode: true,
+      pwa_online: pwaOnlineSync,
+      total_bookmarks: pwaBookmarks.length,
+      total_tags: pwaTags.length,
+      db_path: "GitHub (fzl-emacs/bookmarks.sql)",
+      emacs_server_active: pwaOnlineSync,
+    };
+  }
+
+  if (action === "get_tags") {
+    return { success: true, tags: pwaTags };
+  }
+
+  if (action === "get_bookmarks" || action === "search") {
+    const query = (data.query || "").trim().toLowerCase();
+    const tagFilter = (data.tag || "").trim().toLowerCase();
+    const limit = Number(data.limit) || 1000;
+
+    let filtered = pwaBookmarks;
+    if (tagFilter && tagFilter !== "all") {
+      filtered = filtered.filter((bm) =>
+        (bm.tags || []).some((t) => t.toLowerCase() === tagFilter)
+      );
+    }
+    if (query) {
+      const terms = query.split(/\s+/).filter(Boolean);
+      filtered = filtered.filter((bm) => {
+        const searchable = `${bm.title || ""} ${bm.url || ""} ${bm.description || ""} ${(bm.tags || []).join(" ")}`.toLowerCase();
+        return terms.every((term) => searchable.includes(term));
+      });
+    }
+
+    const result = filtered.slice(0, limit);
+    return {
+      success: true,
+      count: result.length,
+      bookmarks: result,
+    };
+  }
+
+  if (action === "check_url" || action === "is_bookmarked") {
+    const rawUrl = (data.url || "").trim();
+    const normalized = rawUrl.replace(/\/+$/, "");
+    const match = pwaBookmarks.find(
+      (bm) => bm.url === rawUrl || bm.url.replace(/\/+$/, "") === normalized
+    );
+    return {
+      success: true,
+      bookmarked: Boolean(match),
+      bookmark: match || null,
+    };
+  }
+
+  return {
+    success: false,
+    error: "Read-only mode in Mobile/Web PWA. Edit bookmarks via Emacs on PC.",
+  };
+}
+
+// -----------------------------------------------------------------------------
 // Messaging Helper
 // -----------------------------------------------------------------------------
 
 function sendToBackend(action, data = {}) {
+  if (isWebPWA) {
+    return Promise.resolve(handlePwaBackend(action, data));
+  }
+
   return new Promise((resolve, reject) => {
     browserAPI.runtime.sendMessage(
       { type: "DISPATCH_BACKEND", action, data },
@@ -125,28 +372,33 @@ function showToast(message, type = "info", duration = 3000) {
 // Navigation Tabs
 // -----------------------------------------------------------------------------
 
+function activateTab(targetId) {
+  const tabs = document.querySelectorAll(".nav-tab");
+  tabs.forEach((t) => {
+    t.classList.toggle("active", t.getAttribute("data-tab") === targetId);
+  });
+  document.querySelectorAll(".tab-panel").forEach((p) => {
+    p.classList.toggle("active", p.id === targetId);
+  });
+
+  if (targetId === "tabBatch" && isExtensionEnv) {
+    loadWindowTabs();
+  } else if (targetId === "tabSearch" && !isWebPWA) {
+    setTimeout(() => searchBox.focus(), 100);
+  } else if (targetId === "tabGroups") {
+    if (!currentSelectedGroup) {
+      renderGroupsList();
+    }
+  }
+}
+
 function setupTabNavigation() {
   const tabs = document.querySelectorAll(".nav-tab");
   tabs.forEach((tab) => {
     tab.addEventListener("click", () => {
-      tabs.forEach((t) => t.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-
-      tab.classList.add("active");
       const targetId = tab.getAttribute("data-tab");
-      const targetPanel = document.getElementById(targetId);
-      if (targetPanel) {
-        targetPanel.classList.add("active");
-      }
-
-      if (targetId === "tabBatch") {
-        loadWindowTabs();
-      } else if (targetId === "tabSearch") {
-        setTimeout(() => searchBox.focus(), 100);
-      } else if (targetId === "tabGroups") {
-        if (!currentSelectedGroup) {
-          renderGroupsList();
-        }
+      if (targetId) {
+        activateTab(targetId);
       }
     });
   });
@@ -157,6 +409,11 @@ function setupTabNavigation() {
 // -----------------------------------------------------------------------------
 
 function initWindowAndResize() {
+  if (isWebPWA) {
+    document.body.classList.add("is-window", "is-pwa");
+    return;
+  }
+
   const urlParams = new URLSearchParams(window.location.search);
   const isWindow = urlParams.get("mode") === "window";
   const isSidepanel = urlParams.get("mode") === "sidepanel" || (window.innerWidth <= 550 && window.innerHeight > 650);
@@ -356,25 +613,73 @@ function setupSidePanel() {
   });
 }
 
+function applyTheme(theme) {
+  const isLight = theme === "light";
+  document.body.classList.remove("theme-dark", "theme-light");
+  document.body.classList.add(isLight ? "theme-light" : "theme-dark");
+
+  const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+  if (metaThemeColor) {
+    metaThemeColor.setAttribute("content", isLight ? "#f8f9fa" : "#1e1e24");
+  }
+}
+
+function setupThemeToggle() {
+  if (!btnThemeToggle) return;
+  btnThemeToggle.addEventListener("click", () => {
+    const nextTheme = document.body.classList.contains("theme-light") ? "dark" : "light";
+    applyTheme(nextTheme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+    } catch (e) {}
+    if (isExtensionEnv && browserAPI.storage?.local) {
+      browserAPI.storage.local.set({ theme: nextTheme });
+    }
+  });
+}
+
 async function init() {
   initWindowAndResize();
   setupTabNavigation();
   setupEventListeners();
+  setupThemeToggle();
 
-  // Load theme preference
-  browserAPI.storage.local.get({ theme: "dark" }, (items) => {
-    if (items.theme === "light") {
-      document.body.className = "theme-light";
-    } else {
-      document.body.className = "theme-dark";
+  // Load theme preference without clobbering mode classes
+  if (isExtensionEnv && browserAPI.storage?.local) {
+    browserAPI.storage.local.get({ theme: "dark" }, (items) => {
+      applyTheme(items.theme);
+    });
+  } else {
+    try {
+      applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || "dark");
+    } catch (e) {
+      applyTheme("dark");
     }
-  });
+  }
+
+  if (isWebPWA) {
+    activateTab("tabSearch");
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch((err) => {
+        console.warn("Service worker registration skipped:", err);
+      });
+    }
+    try {
+      footerStatus.textContent = "Syncing bookmarks from GitHub...";
+      await loadPwaDatabase(false);
+    } catch (err) {
+      footerStatus.textContent = "⚠ Failed to load bookmarks";
+      showToast(err.message, "error", 5000);
+    }
+  }
 
   // Step 1: Check status
   await refreshStatus();
 
-  // Step 2: Load current tab into Tab 1
-  await loadCurrentTab();
+  // Step 2: Load current tab into Tab 1 (desktop extension only)
+  if (!isWebPWA) {
+    await loadCurrentTab();
+  }
 
   // Step 3: Load bookmarks & tags
   await loadBookmarks();
@@ -383,9 +688,26 @@ async function init() {
 
 async function refreshStatus() {
   try {
-    footerStatus.textContent = "Connecting to Buku backend...";
+    footerStatus.textContent = isWebPWA ? "Syncing from GitHub..." : "Connecting to Buku backend...";
     const status = await sendToBackend("ping");
     systemStatus = status;
+
+    if (status.pwa_mode) {
+      const labelEl = emacsStatusBadge.querySelector(".status-label");
+      if (status.pwa_online) {
+        emacsStatusBadge.className = "status-badge online";
+        emacsStatusBadge.title = "Synced with fzl-emacs/bookmarks.sql on GitHub";
+        if (labelEl) labelEl.textContent = "GitHub";
+      } else {
+        emacsStatusBadge.className = "status-badge offline";
+        emacsStatusBadge.title = "Offline mode (reading cached bookmarks)";
+        if (labelEl) labelEl.textContent = "Offline";
+      }
+      bookmarkTotalBadge.textContent = status.total_bookmarks || 0;
+      const sourceLabel = status.pwa_online ? "GitHub Sync" : "Offline Cache";
+      footerStatus.textContent = `● ${sourceLabel}: ${status.total_bookmarks} bookmarks (${status.total_tags} tags)`;
+      return;
+    }
 
     // Update Header & Hub Emacs Status
     if (status.emacs_server_active) {
@@ -666,7 +988,7 @@ function createBookmarkCard(bm, { onTagClick } = {}) {
   titleLink.title = bm.url;
   titleLink.addEventListener("click", (e) => {
     e.preventDefault();
-    browserAPI.tabs.create({ url: bm.url, active: !e.shiftKey });
+    openUrl(bm.url, { background: e.shiftKey });
   });
 
   const indexBadge = document.createElement("span");
@@ -684,7 +1006,7 @@ function createBookmarkCard(bm, { onTagClick } = {}) {
   urlElem.href = bm.url;
   urlElem.addEventListener("click", (e) => {
     e.preventDefault();
-    browserAPI.tabs.create({ url: bm.url });
+    openUrl(bm.url);
   });
   card.appendChild(urlElem);
 
@@ -728,7 +1050,7 @@ function createBookmarkCard(bm, { onTagClick } = {}) {
   btnOpenCurrent.innerHTML = "⧉ Here";
   btnOpenCurrent.title = "Open in current tab";
   btnOpenCurrent.addEventListener("click", () => {
-    browserAPI.tabs.update({ url: bm.url });
+    openUrl(bm.url, { inCurrentTab: true });
   });
 
   // 2. Copy URL
@@ -743,7 +1065,7 @@ function createBookmarkCard(bm, { onTagClick } = {}) {
 
   // 3. Edit tags
   const btnEdit = document.createElement("button");
-  btnEdit.className = "bm-btn";
+  btnEdit.className = "bm-btn edit";
   btnEdit.innerHTML = "✏️ Edit";
   btnEdit.title = "Edit tags or description";
   btnEdit.addEventListener("click", () => promptEditBookmark(bm));
@@ -1059,7 +1381,7 @@ btnOpenAllInTag.addEventListener("click", () => {
   const count = allBookmarks.length;
   if (confirm(`Open all ${count} bookmarks in group '${currentFilterTag}' in separate tabs?`)) {
     allBookmarks.forEach((bm) => {
-      browserAPI.tabs.create({ url: bm.url, active: false });
+      openUrl(bm.url, { background: true });
     });
     showToast(`Opened ${count} tabs for '${currentFilterTag}'!`, "success");
   }
@@ -1265,7 +1587,14 @@ function setupEventListeners() {
   // Sync / Reload
   linkReload.addEventListener("click", async (e) => {
     e.preventDefault();
-    showToast("Syncing with Buku...", "info", 1500);
+    showToast(isWebPWA ? "Syncing from GitHub..." : "Syncing with Buku...", "info", 1500);
+    if (isWebPWA) {
+      try {
+        await loadPwaDatabase(true);
+      } catch (err) {
+        showToast("Sync failed: " + err.message, "error", 3500);
+      }
+    }
     await refreshStatus();
     await loadBookmarks(searchBox.value.trim());
     await loadTags();
@@ -1340,7 +1669,7 @@ function setupEventListeners() {
       const count = currentGroupBookmarks.length;
       if (confirm(`Open all ${count} URLs in group '${currentSelectedGroup}' in separate tabs?`)) {
         currentGroupBookmarks.forEach((bm) => {
-          browserAPI.tabs.create({ url: bm.url, active: false });
+          openUrl(bm.url, { background: true });
         });
         showToast(`Opened ${count} tabs for group '${currentSelectedGroup}'!`, "success");
       }
