@@ -24,6 +24,15 @@ async function getSettings() {
         defaultTag: "general",
         quickSaveTag: "staging",
         theme: "auto",
+        rcloneBin: "rclone",
+        gdriveRcloneDest: "",
+        pdfGdriveMode: "auto",
+        pdfAutoTag: "pdf",
+        pdfSaveDriveLink: true,
+        telegramBotToken: "",
+        telegramChatId: "",
+        telegramTriggerTag: "ler",
+        telegramAutoSend: true,
       },
       (items) => resolve(items)
     );
@@ -77,6 +86,15 @@ async function sendHttpBridge(action, data = {}) {
     update_bookmark: "/api/update",
     update: "/api/update",
     open_in_emacs: "/api/emacs",
+    detect_browsers: "/api/browsers",
+    list_webapps: "/api/webapps",
+    create_webapp: "/api/webapps",
+    delete_webapp: "/api/webapps/delete",
+    launch_webapp: "/api/webapps/launch",
+    rclone_status: "/api/rclone/status",
+    upload_pdf_gdrive: "/api/pdf/upload-gdrive",
+    telegram_detect_chats: "/api/telegram/detect",
+    send_telegram: "/api/telegram/send",
   };
 
   const endpoint = endpointMap[action] || "/api/status";
@@ -106,7 +124,7 @@ async function sendHttpBridge(action, data = {}) {
     return await res.json();
   }
 
-  if (action === "ping" || action === "status") {
+  if (action === "ping" || action === "status" || action === "detect_browsers" || action === "list_webapps" || action === "rclone_status") {
     const res = await fetch(url);
     return await res.json();
   }
@@ -130,6 +148,11 @@ async function dispatchBackend(action, data = {}) {
     db_path: settings.dbPath,
     buku_bin: settings.bukuBin,
     emacsclient_bin: settings.emacsclientBin,
+    rclone_bin: settings.rcloneBin,
+    rclone_dest: settings.gdriveRcloneDest,
+    get_link: settings.pdfSaveDriveLink,
+    bot_token: settings.telegramBotToken,
+    chat_id: settings.telegramChatId,
     ...data,
   };
 
@@ -339,6 +362,29 @@ browserAPI.commands.onCommand.addListener(async (command) => {
         tags: settings.quickSaveTag || "quick",
         description: "Saved via keyboard shortcut",
       });
+      const triggerTag = (settings.telegramTriggerTag || "ler").trim().toLowerCase();
+      const quickTagList = (settings.quickSaveTag || "")
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const telegrGroups = quickTagList
+        .filter((t) => t.toLowerCase().startsWith("telegr-g-") && t.length > 9)
+        .map((t) => t.slice(9).trim())
+        .filter(Boolean);
+      const matchesTrigger = Boolean(
+        settings.telegramChatId &&
+        triggerTag &&
+        quickTagList.map((t) => t.toLowerCase()).includes(triggerTag)
+      );
+      if (settings.telegramAutoSend && settings.telegramBotToken && (telegrGroups.length > 0 || matchesTrigger)) {
+        await dispatchBackend("send_telegram", {
+          url: tab.url,
+          title: tab.title || "",
+          tags: settings.quickSaveTag || "",
+          description: "Saved via keyboard shortcut",
+          target_groups: telegrGroups.length > 0 ? telegrGroups : undefined,
+        });
+      }
       checkActiveTabStatus();
     } catch (e) {
       console.error("Quick add error:", e);

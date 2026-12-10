@@ -18,6 +18,19 @@ const commMode = document.getElementById("commMode");
 const defaultTag = document.getElementById("defaultTag");
 const quickSaveTag = document.getElementById("quickSaveTag");
 const themeSelect = document.getElementById("themeSelect");
+const gdriveRcloneDest = document.getElementById("gdriveRcloneDest");
+const btnDetectRclone = document.getElementById("btnDetectRclone");
+const rcloneDetectHint = document.getElementById("rcloneDetectHint");
+const pdfGdriveMode = document.getElementById("pdfGdriveMode");
+const pdfAutoTag = document.getElementById("pdfAutoTag");
+const rcloneBin = document.getElementById("rcloneBin");
+const pdfSaveDriveLink = document.getElementById("pdfSaveDriveLink");
+const telegramBotToken = document.getElementById("telegramBotToken");
+const telegramChatId = document.getElementById("telegramChatId");
+const btnDetectTelegram = document.getElementById("btnDetectTelegram");
+const telegramDetectHint = document.getElementById("telegramDetectHint");
+const telegramTriggerTag = document.getElementById("telegramTriggerTag");
+const telegramAutoSend = document.getElementById("telegramAutoSend");
 
 // Buttons & Feedback
 const btnSaveTop = document.getElementById("btnSaveTop");
@@ -45,6 +58,15 @@ function loadSettings() {
       defaultTag: "general",
       quickSaveTag: "staging",
       theme: "dark",
+      rcloneBin: "rclone",
+      gdriveRcloneDest: "",
+      pdfGdriveMode: "auto",
+      pdfAutoTag: "pdf",
+      pdfSaveDriveLink: true,
+      telegramBotToken: "",
+      telegramChatId: "",
+      telegramTriggerTag: "ler",
+      telegramAutoSend: true,
     },
     (items) => {
       dbPath.value = items.dbPath;
@@ -54,6 +76,15 @@ function loadSettings() {
       defaultTag.value = items.defaultTag;
       quickSaveTag.value = items.quickSaveTag;
       themeSelect.value = items.theme;
+      if (rcloneBin) rcloneBin.value = items.rcloneBin || "rclone";
+      if (gdriveRcloneDest) gdriveRcloneDest.value = items.gdriveRcloneDest || "";
+      if (pdfGdriveMode) pdfGdriveMode.value = items.pdfGdriveMode || "auto";
+      if (pdfAutoTag) pdfAutoTag.value = items.pdfAutoTag ?? "pdf";
+      if (pdfSaveDriveLink) pdfSaveDriveLink.checked = items.pdfSaveDriveLink !== false;
+      if (telegramBotToken) telegramBotToken.value = items.telegramBotToken || "";
+      if (telegramChatId) telegramChatId.value = items.telegramChatId || "";
+      if (telegramTriggerTag) telegramTriggerTag.value = items.telegramTriggerTag || "ler";
+      if (telegramAutoSend) telegramAutoSend.checked = items.telegramAutoSend !== false;
 
       applyTheme(items.theme);
     }
@@ -77,6 +108,15 @@ function saveSettings() {
     defaultTag: defaultTag.value.trim() || "general",
     quickSaveTag: quickSaveTag.value.trim() || "staging",
     theme: themeSelect.value,
+    rcloneBin: rcloneBin ? (rcloneBin.value.trim() || "rclone") : "rclone",
+    gdriveRcloneDest: gdriveRcloneDest ? gdriveRcloneDest.value.trim() : "",
+    pdfGdriveMode: pdfGdriveMode ? pdfGdriveMode.value : "auto",
+    pdfAutoTag: pdfAutoTag ? pdfAutoTag.value.trim() : "pdf",
+    pdfSaveDriveLink: pdfSaveDriveLink ? pdfSaveDriveLink.checked : true,
+    telegramBotToken: telegramBotToken ? telegramBotToken.value.trim() : "",
+    telegramChatId: telegramChatId ? telegramChatId.value.trim() : "",
+    telegramTriggerTag: telegramTriggerTag ? (telegramTriggerTag.value.trim() || "ler") : "ler",
+    telegramAutoSend: telegramAutoSend ? telegramAutoSend.checked : true,
   };
 
   browserAPI.storage.local.set(newSettings, () => {
@@ -202,6 +242,66 @@ btnResetDb.addEventListener("click", () => {
 btnSaveTop.addEventListener("click", saveSettings);
 btnSaveBottom.addEventListener("click", saveSettings);
 btnRunDiagnostics.addEventListener("click", runDiagnostics);
+
+if (btnDetectRclone) {
+  btnDetectRclone.addEventListener("click", async () => {
+    btnDetectRclone.disabled = true;
+    try {
+      const res = await sendToBackend("rclone_status", {
+        rclone_bin: rcloneBin ? rcloneBin.value.trim() : "rclone",
+      });
+      if (!res.rclone_available) {
+        rcloneDetectHint.textContent = `rclone not found at '${res.rclone_bin}'. Install rclone and run 'rclone config'.`;
+        showToast("rclone binary not found", "error");
+      } else if (res.remotes && res.remotes.length > 0) {
+        rcloneDetectHint.textContent = `Detected remotes: ${res.remotes.join(", ")}`;
+        if (!gdriveRcloneDest.value.trim()) {
+          gdriveRcloneDest.value = `${res.remotes[0]}:`;
+        }
+        showToast(`Found ${res.remotes.length} rclone remote(s)!`, "success");
+      } else {
+        rcloneDetectHint.textContent = "rclone installed, but no remotes configured yet. Run 'rclone config' in terminal.";
+        showToast("No rclone remotes configured yet", "error");
+      }
+    } catch (err) {
+      showToast("rclone check failed: " + err.message, "error");
+    } finally {
+      btnDetectRclone.disabled = false;
+    }
+  });
+}
+
+if (btnDetectTelegram) {
+  btnDetectTelegram.addEventListener("click", async () => {
+    const token = telegramBotToken ? telegramBotToken.value.trim() : "";
+    if (!token) {
+      showToast("Enter your Telegram Bot Token first!", "error");
+      return;
+    }
+    btnDetectTelegram.disabled = true;
+    try {
+      const res = await sendToBackend("telegram_detect_chats", {
+        bot_token: token,
+        target_group_name: "Ler",
+      });
+      if (res.recommended_chat) {
+        telegramChatId.value = res.recommended_chat.id;
+        const summary = (res.chats || [])
+          .map((c) => `${c.title} (${c.id})`)
+          .join(", ");
+        telegramDetectHint.textContent = `Selected: ${res.recommended_chat.title} (${res.recommended_chat.id}). Found: ${summary}`;
+        showToast(`Detected Telegram group: ${res.recommended_chat.title}`, "success");
+      } else {
+        telegramDetectHint.textContent = "No chats found yet. Send a message in your 'Ler' group and click Detect again.";
+        showToast("No recent group messages found for this bot", "error");
+      }
+    } catch (err) {
+      showToast("Telegram detect failed: " + err.message, "error");
+    } finally {
+      btnDetectTelegram.disabled = false;
+    }
+  });
+}
 
 themeSelect.addEventListener("change", () => {
   applyTheme(themeSelect.value);

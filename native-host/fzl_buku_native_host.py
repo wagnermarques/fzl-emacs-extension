@@ -7,11 +7,16 @@ using the standard WebExtensions Native Messaging protocol.
 
 import sys
 import os
+import re
+import html
 import json
 import struct
 import sqlite3
 import subprocess
 import shutil
+import unicodedata
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -100,6 +105,22 @@ def resolve_emacsclient(custom_path: Optional[str] = None) -> str:
         if c and (os.path.isfile(c) or shutil.which(c)):
             return c
     return "emacsclient"
+
+
+def resolve_rclone_bin(custom_path: Optional[str] = None) -> str:
+    cfg = load_user_config()
+    candidates = [
+        custom_path,
+        cfg.get("rclone_bin"),
+        os.path.expanduser("~/.local/bin/rclone"),
+        "/usr/bin/rclone",
+        "/usr/local/bin/rclone",
+        shutil.which("rclone"),
+    ]
+    for c in candidates:
+        if c and (os.path.isfile(c) or shutil.which(c)):
+            return c
+    return "rclone"
 
 def is_emacs_server_active(emacsclient_bin: str) -> bool:
     # 1. Environment variable override (set when Emacs itself executes the host/installer)
@@ -591,6 +612,884 @@ def handle_open_in_emacs(data: Dict[str, Any]) -> Dict[str, Any]:
         return {"success": False, "error": f"Failed to execute emacsclient: {e}"}
 
 # -----------------------------------------------------------------------------
+# Cross-DE Linux Web App (.desktop) Helpers (GNOME, KDE, XFCE, LXDE, LXQt)
+# -----------------------------------------------------------------------------
+
+WEBAPP_FILE_PREFIX = "fzl-webapp-"
+
+CHROMIUM_BROWSER_CANDIDATES = [
+    ("google-chrome", "Google Chrome", ["google-chrome", "google-chrome-stable"]),
+    ("brave", "Brave Browser", ["brave-browser", "brave", "brave-browser-stable"]),
+    ("chromium", "Chromium", ["chromium", "chromium-browser"]),
+    ("microsoft-edge", "Microsoft Edge", ["microsoft-edge", "microsoft-edge-stable"]),
+    ("vivaldi", "Vivaldi", ["vivaldi", "vivaldi-stable"]),
+    ("opera", "Opera", ["opera"]),
+]
+
+
+def detect_desktop_environment() -> str:
+    """Detect current Linux Desktop Environment (gnome, kde, xfce, lxde, lxqt)."""
+    raw = " ".join([
+        os.environ.get("XDG_CURRENT_DESKTOP", ""),
+        os.environ.get("DESKTOP_SESSION", ""),
+        os.environ.get("XDG_SESSION_DESKTOP", ""),
+    ]).lower()
+    if "lxqt" in raw:
+        return "lxqt"
+    if "lxde" in raw:
+        return "lxde"
+    if "xfce" in raw:
+        return "xfce"
+    if "kde" in raw or "plasma" in raw:
+        return "kde"
+    if "gnome" in raw or "ubuntu" in raw or "unity" in raw:
+        return "gnome"
+    return "unknown"
+
+
+def detect_webapp_browsers() -> List[Dict[str, str]]:
+    """Detect installed Chromium-based browsers supporting --app=URL mode."""
+    found: List[Dict[str, str]] = []
+    seen_bins = set()
+    for browser_id, label, bins in CHROMIUM_BROWSER_CANDIDATES:
+        for b in bins:
+            resolved = shutil.which(b)
+            if resolved and resolved not in seen_bins:
+                seen_bins.add(resolved)
+                found.append({"id": browser_id, "name": label, "bin": b, "path": resolved})
+                break
+    return found
+
+
+def get_xdg_webapp_dirs(
+    applications_dir: Optional[str] = None,
+    icons_dir: Optional[str] = None,
+) -> Tuple[Path, Path]:
+    """Resolve freedesktop applications and icons directories."""
+    xdg_data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    apps_path = Path(applications_dir) if applications_dir else (xdg_data_home / "applications")
+    icons_path = Path(icons_dir) if icons_dir else (xdg_data_home / "icons")
+    return apps_path, icons_path
+
+
+def get_desktop_dir(desktop_dir: Optional[str] = None) -> Optional[Path]:
+    """Resolve user Desktop directory via xdg-user-dir or ~/Desktop."""
+    if desktop_dir:
+        return Path(desktop_dir)
+    xdg_user_dir = shutil.which("xdg-user-dir")
+    if xdg_user_dir:
+        try:
+            proc = subprocess.run(
+                [xdg_user_dir, "DESKTOP"],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+            out = proc.stdout.strip()
+            if proc.returncode == 0 and out and os.path.isdir(out):
+                return Path(out)
+        except Exception:
+            pass
+    fallback = Path.home() / "Desktop"
+    return fallback if fallback.is_dir() else None
+
+
+def slugify_webapp_name(name: str, url: str = "") -> str:
+    """Create a safe freedesktop slug prefixed with fzl-webapp-."""
+    raw = (name or "").strip()
+    if not raw and url:
+        raw = urllib.parse.urlparse(url).netloc
+    normalized = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "-", normalized.lower()).strip("-")
+    if not slug and url:
+        host = urllib.parse.urlparse(url).netloc.lower()
+        slug = re.sub(r"[^a-z0-9]+", "-", host).strip("-")
+    if not slug:
+        slug = "app"
+    slug = slug[:48].strip("-")
+    if not slug.startswith(WEBAPP_FILE_PREFIX):
+        slug = f"{WEBAPP_FILE_PREFIX}{slug}"
+    return slug
+
+
+def escape_desktop_value(val: str) -> str:
+    """Sanitize single-line Desktop Entry key values."""
+    return re.sub(r"[\r\n]+", " ", (val or "").strip())
+
+
+def escape_desktop_exec_arg(arg: str) -> str:
+    """Escape an argument for .desktop Exec= (% -> %%, quote if spaces/special)."""
+    cleaned = escape_desktop_value(arg).replace("%", "%%")
+    if any(ch in cleaned for ch in (' ', '\t', '"', "'", '\\', '$', '`', ';', '&', '|', '<', '>', '(', ')')):
+        escaped = cleaned.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+        return f'"{escaped}"'
+    return cleaned
+
+
+def download_webapp_icon(
+    url: str,
+    slug: str,
+    icons_dir: Path,
+    custom_icon_url: str = "",
+) -> str:
+    """Download site favicon PNG into icons_dir, with extension icon / generic fallback."""
+    icons_dir.mkdir(parents=True, exist_ok=True)
+    icon_dest = icons_dir / f"{slug}.png"
+
+    parsed = urllib.parse.urlparse(url)
+    domain = parsed.netloc or parsed.path.split("/")[0]
+    candidate_urls: List[str] = []
+    if custom_icon_url and custom_icon_url.strip():
+        candidate_urls.append(custom_icon_url.strip())
+    if domain:
+        candidate_urls.append(f"https://www.google.com/s2/favicons?domain={urllib.parse.quote(domain)}&sz=128")
+        if parsed.scheme in ("http", "https"):
+            candidate_urls.append(f"{parsed.scheme}://{domain}/favicon.ico")
+
+    for icon_url in candidate_urls:
+        try:
+            req = urllib.request.Request(
+                icon_url,
+                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) FZL-Buku-WebApp/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                data = resp.read(512 * 1024)
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if data and len(data) > 32 and "text/html" not in ctype:
+                    icon_dest.write_bytes(data)
+                    return str(icon_dest)
+        except Exception as e:
+            log(f"Icon download failed from {icon_url}: {e}")
+
+    # Offline fallback: copy extension icon-128.png if available
+    ext_icon = Path(__file__).resolve().parent.parent / "icons" / "icon-128.png"
+    if ext_icon.is_file():
+        try:
+            shutil.copyfile(ext_icon, icon_dest)
+            return str(icon_dest)
+        except Exception:
+            pass
+
+    return "applications-internet"
+
+
+def refresh_desktop_databases(apps_dir: Path, icons_dir: Path) -> None:
+    """Refresh menu/icon caches across GNOME, KDE Plasma, XFCE, LXDE, and LXQt."""
+    commands: List[List[str]] = []
+
+    update_db = shutil.which("update-desktop-database")
+    if update_db:
+        commands.append([update_db, str(apps_dir)])
+
+    gtk_icon_cache = shutil.which("gtk-update-icon-cache")
+    if gtk_icon_cache and (icons_dir / "index.theme").is_file():
+        commands.append([gtk_icon_cache, "-f", "-t", str(icons_dir)])
+
+    # KDE Plasma menu cache refresh
+    for kbuild in ("kbuildsycoca6", "kbuildsycoca5"):
+        kbuild_bin = shutil.which(kbuild)
+        if kbuild_bin:
+            commands.append([kbuild_bin, "--noincremental"])
+            break
+
+    xdg_menu = shutil.which("xdg-desktop-menu")
+    if xdg_menu:
+        commands.append([xdg_menu, "forceupdate"])
+
+    for cmd in commands:
+        try:
+            subprocess.run(
+                cmd,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=3.0,
+                check=False,
+            )
+        except Exception as e:
+            log(f"Desktop cache refresh command {cmd[0]} skipped: {e}")
+
+
+def parse_desktop_file(path: Path) -> Optional[Dict[str, str]]:
+    """Parse key fields from an FZL Web App .desktop file."""
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+
+    fields: Dict[str, str] = {}
+    in_entry = False
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("["):
+            in_entry = (stripped == "[Desktop Entry]")
+            continue
+        if in_entry and "=" in stripped:
+            k, v = stripped.split("=", 1)
+            fields[k.strip()] = v.strip()
+
+    if not fields.get("Name"):
+        return None
+
+    return {
+        "slug": path.stem,
+        "name": fields.get("Name", path.stem),
+        "url": fields.get("X-FZL-WebApp-URL", ""),
+        "browser": fields.get("X-FZL-WebApp-Browser", ""),
+        "icon": fields.get("Icon", ""),
+        "exec": fields.get("Exec", ""),
+        "desktop_file": str(path),
+    }
+
+
+def handle_detect_browsers(data: Dict[str, Any]) -> Dict[str, Any]:
+    browsers = detect_webapp_browsers()
+    return {
+        "success": True,
+        "desktop_env": detect_desktop_environment(),
+        "browsers": browsers,
+    }
+
+
+def handle_list_webapps(data: Dict[str, Any]) -> Dict[str, Any]:
+    apps_dir, _ = get_xdg_webapp_dirs(data.get("applications_dir"), data.get("icons_dir"))
+    webapps: List[Dict[str, str]] = []
+    if apps_dir.is_dir():
+        for entry in sorted(apps_dir.glob(f"{WEBAPP_FILE_PREFIX}*.desktop")):
+            parsed = parse_desktop_file(entry)
+            if parsed:
+                webapps.append(parsed)
+    webapps.sort(key=lambda w: w["name"].lower())
+    return {
+        "success": True,
+        "desktop_env": detect_desktop_environment(),
+        "browsers": detect_webapp_browsers(),
+        "webapps": webapps,
+        "count": len(webapps),
+    }
+
+
+def handle_create_webapp(data: Dict[str, Any]) -> Dict[str, Any]:
+    url = (data.get("url") or "").strip()
+    name = (data.get("name") or "").strip()
+    browser_bin = (data.get("browser_bin") or "").strip()
+    custom_icon_url = (data.get("icon_url") or "").strip()
+    create_desktop_shortcut = bool(data.get("desktop_shortcut", False))
+    skip_icon_download = bool(data.get("skip_icon_download", False))
+    skip_cache_refresh = bool(data.get("skip_cache_refresh", False))
+
+    if not url:
+        return {"success": False, "error": "URL is required to create a Web App."}
+
+    parsed_url = urllib.parse.urlparse(url)
+    if not parsed_url.scheme:
+        url = f"https://{url}"
+        parsed_url = urllib.parse.urlparse(url)
+    if parsed_url.scheme not in ("http", "https"):
+        return {"success": False, "error": "Only http:// and https:// URLs are supported for Web Apps."}
+
+    if not name:
+        name = parsed_url.netloc or "Web App"
+
+    browsers = detect_webapp_browsers()
+    if not browser_bin:
+        if browsers:
+            browser_bin = browsers[0]["bin"]
+        else:
+            return {
+                "success": False,
+                "error": "No Chromium-based browser (Chrome, Brave, Chromium, Edge, Vivaldi) found in PATH.",
+            }
+
+    apps_dir, icons_dir = get_xdg_webapp_dirs(data.get("applications_dir"), data.get("icons_dir"))
+    apps_dir.mkdir(parents=True, exist_ok=True)
+    icons_dir.mkdir(parents=True, exist_ok=True)
+
+    slug = slugify_webapp_name(name, url)
+    if skip_icon_download:
+        icon_value = "applications-internet"
+    else:
+        icon_value = download_webapp_icon(url, slug, icons_dir, custom_icon_url)
+
+    exec_cmd = " ".join([
+        escape_desktop_exec_arg(browser_bin),
+        escape_desktop_exec_arg(f"--app={url}"),
+        escape_desktop_exec_arg(f"--class={slug}"),
+    ])
+
+    desktop_content = "\n".join([
+        "[Desktop Entry]",
+        "Version=1.0",
+        "Type=Application",
+        f"Name={escape_desktop_value(name)}",
+        f"Comment=Web App for {escape_desktop_value(url)}",
+        f"Exec={exec_cmd}",
+        "Terminal=false",
+        f"Icon={escape_desktop_value(icon_value)}",
+        f"StartupWMClass={slug}",
+        "StartupNotify=true",
+        "Categories=Network;WebBrowser;",
+        "X-FZL-WebApp=true",
+        f"X-FZL-WebApp-URL={escape_desktop_value(url)}",
+        f"X-FZL-WebApp-Browser={escape_desktop_value(browser_bin)}",
+        "",
+    ])
+
+    desktop_file = apps_dir / f"{slug}.desktop"
+    try:
+        desktop_file.write_text(desktop_content, encoding="utf-8")
+        os.chmod(desktop_file, 0o755)
+    except Exception as e:
+        return {"success": False, "error": f"Failed to write .desktop file: {e}"}
+
+    desktop_shortcut_path = None
+    if create_desktop_shortcut:
+        d_dir = get_desktop_dir(data.get("desktop_dir"))
+        if d_dir and d_dir.is_dir():
+            shortcut = d_dir / f"{slug}.desktop"
+            try:
+                shortcut.write_text(desktop_content, encoding="utf-8")
+                os.chmod(shortcut, 0o755)
+                gio_bin = shutil.which("gio")
+                if gio_bin:
+                    subprocess.run(
+                        [gio_bin, "set", str(shortcut), "metadata::trusted", "true"],
+                        capture_output=True,
+                        stdin=subprocess.DEVNULL,
+                        timeout=2.0,
+                        check=False,
+                    )
+                desktop_shortcut_path = str(shortcut)
+            except Exception as e:
+                log(f"Desktop shortcut creation warning: {e}")
+
+    if not skip_cache_refresh:
+        refresh_desktop_databases(apps_dir, icons_dir)
+
+    return {
+        "success": True,
+        "slug": slug,
+        "name": name,
+        "url": url,
+        "browser": browser_bin,
+        "icon": icon_value,
+        "desktop_file": str(desktop_file),
+        "desktop_shortcut": desktop_shortcut_path,
+        "desktop_env": detect_desktop_environment(),
+        "message": f"Web App '{name}' created for {detect_desktop_environment().upper()}!",
+    }
+
+
+def handle_delete_webapp(data: Dict[str, Any]) -> Dict[str, Any]:
+    slug = (data.get("slug") or "").strip()
+    if not slug or not slug.startswith(WEBAPP_FILE_PREFIX) or "/" in slug or "\\" in slug or ".." in slug:
+        return {"success": False, "error": "Invalid Web App slug."}
+
+    apps_dir, icons_dir = get_xdg_webapp_dirs(data.get("applications_dir"), data.get("icons_dir"))
+    desktop_file = apps_dir / f"{slug}.desktop"
+    icon_file = icons_dir / f"{slug}.png"
+    removed = False
+
+    if desktop_file.is_file():
+        desktop_file.unlink()
+        removed = True
+    if icon_file.is_file():
+        icon_file.unlink()
+
+    d_dir = get_desktop_dir(data.get("desktop_dir"))
+    if d_dir:
+        shortcut = d_dir / f"{slug}.desktop"
+        if shortcut.is_file():
+            shortcut.unlink()
+
+    if not data.get("skip_cache_refresh"):
+        refresh_desktop_databases(apps_dir, icons_dir)
+
+    if not removed:
+        return {"success": False, "error": f"Web App '{slug}' not found."}
+    return {"success": True, "slug": slug, "message": f"Removed Web App '{slug}'."}
+
+
+def handle_launch_webapp(data: Dict[str, Any]) -> Dict[str, Any]:
+    slug = (data.get("slug") or "").strip()
+    if not slug or not slug.startswith(WEBAPP_FILE_PREFIX):
+        return {"success": False, "error": "Invalid Web App slug."}
+
+    apps_dir, _ = get_xdg_webapp_dirs(data.get("applications_dir"), data.get("icons_dir"))
+    desktop_file = apps_dir / f"{slug}.desktop"
+    if not desktop_file.is_file():
+        return {"success": False, "error": f"Web App '{slug}' not found."}
+
+    parsed = parse_desktop_file(desktop_file)
+    if not parsed:
+        return {"success": False, "error": f"Failed to parse '{slug}.desktop'."}
+
+    url = parsed.get("url")
+    browser_bin = parsed.get("browser")
+    try:
+        gtk_launch = shutil.which("gtk-launch")
+        if gtk_launch and not data.get("applications_dir"):
+            subprocess.Popen(
+                [gtk_launch, slug],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return {"success": True, "slug": slug, "message": f"Launched '{parsed['name']}'."}
+
+        if browser_bin and url:
+            subprocess.Popen(
+                [browser_bin, f"--app={url}", f"--class={slug}"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return {"success": True, "slug": slug, "message": f"Launched '{parsed['name']}'."}
+    except Exception as e:
+        return {"success": False, "error": f"Failed to launch Web App: {e}"}
+
+    return {"success": False, "error": "Unable to launch Web App (missing browser or URL)."}
+
+
+# -----------------------------------------------------------------------------
+# Google Drive PDF Upload via rclone
+# -----------------------------------------------------------------------------
+
+def derive_pdf_filename(url: str, title: str = "") -> str:
+    """Build a clean, safe .pdf filename from page title or URL."""
+    raw = (title or "").strip()
+    if raw:
+        # Remove trailing browser/site suffixes if clean, keep readable chars
+        normalized = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
+        safe = re.sub(r"[^A-Za-z0-9._ -]+", "-", normalized).strip(" .-")
+        safe = re.sub(r"\s+", "_", safe)
+        if safe:
+            if not safe.lower().endswith(".pdf"):
+                safe = f"{safe}.pdf"
+            return safe[:120]
+
+    parsed = urllib.parse.urlparse(url or "")
+    base = os.path.basename(urllib.parse.unquote(parsed.path or ""))
+    safe_base = re.sub(r"[^A-Za-z0-9._-]+", "-", base).strip(".-")
+    if not safe_base:
+        safe_base = "document"
+    if not safe_base.lower().endswith(".pdf"):
+        safe_base = f"{safe_base}.pdf"
+    return safe_base[:120]
+
+
+def handle_rclone_status(data: Dict[str, Any]) -> Dict[str, Any]:
+    rclone_bin = resolve_rclone_bin(data.get("rclone_bin"))
+    rclone_available = bool(shutil.which(rclone_bin) or os.path.isfile(rclone_bin))
+    remotes: List[str] = []
+    error = None
+
+    if rclone_available:
+        try:
+            proc = subprocess.run(
+                [rclone_bin, "listremotes"],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=5.0,
+            )
+            if proc.returncode == 0:
+                remotes = [line.strip().rstrip(":") for line in proc.stdout.splitlines() if line.strip()]
+            else:
+                error = proc.stderr.strip() or "Failed to list rclone remotes."
+        except Exception as e:
+            error = str(e)
+
+    return {
+        "success": True,
+        "rclone_available": rclone_available,
+        "rclone_bin": rclone_bin,
+        "remotes": remotes,
+        "error": error,
+    }
+
+
+def handle_upload_pdf_gdrive(data: Dict[str, Any]) -> Dict[str, Any]:
+    import tempfile
+
+    url = (data.get("url") or "").strip()
+    title = (data.get("title") or "").strip()
+    rclone_dest = (data.get("rclone_dest") or "").strip()
+    rclone_bin = resolve_rclone_bin(data.get("rclone_bin"))
+    get_link = bool(data.get("get_link", True))
+
+    if not url:
+        return {"success": False, "error": "PDF URL is required."}
+    if not rclone_dest or ":" not in rclone_dest:
+        return {
+            "success": False,
+            "error": "Google Drive rclone destination is not configured (expected e.g. 'gdrive:PDFs'). Configure it in Extension Settings.",
+        }
+
+    if not (shutil.which(rclone_bin) or os.path.isfile(rclone_bin)):
+        return {
+            "success": False,
+            "error": f"rclone binary not found ('{rclone_bin}'). Install rclone and configure your Google Drive remote with 'rclone config'.",
+        }
+
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https", "file"):
+        return {"success": False, "error": "Only http://, https://, or file:// PDF URLs are supported."}
+
+    filename = derive_pdf_filename(url, title)
+    remote_target = f"{rclone_dest.rstrip('/')}/{filename}"
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="fzl-pdf-") as tmpdir:
+            local_pdf = os.path.join(tmpdir, filename)
+
+            if parsed.scheme == "file":
+                local_src = urllib.parse.unquote(parsed.path)
+                if not os.path.isfile(local_src):
+                    return {"success": False, "error": f"Local PDF file not found: {local_src}"}
+                shutil.copyfile(local_src, local_pdf)
+            else:
+                req = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) FZL-Buku-PDF/1.0"},
+                )
+                with urllib.request.urlopen(req, timeout=45.0) as resp:
+                    ctype = (resp.headers.get("Content-Type") or "").lower()
+                    data_bytes = resp.read(200 * 1024 * 1024)
+                    if not data_bytes:
+                        return {"success": False, "error": "Downloaded PDF file was empty."}
+                    if "text/html" in ctype and not data_bytes.startswith(b"%PDF-"):
+                        return {
+                            "success": False,
+                            "error": "URL returned an HTML page instead of a PDF file (login or anti-bot page?).",
+                        }
+                    with open(local_pdf, "wb") as f:
+                        f.write(data_bytes)
+
+            proc = subprocess.run(
+                [rclone_bin, "copyto", local_pdf, remote_target],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=120.0,
+            )
+            if proc.returncode != 0:
+                err_msg = proc.stderr.strip() or proc.stdout.strip() or "rclone copyto failed"
+                return {"success": False, "error": f"rclone upload failed: {err_msg}"}
+
+        drive_link = ""
+        if get_link:
+            try:
+                link_proc = subprocess.run(
+                    [rclone_bin, "link", remote_target],
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=15.0,
+                )
+                if link_proc.returncode == 0:
+                    drive_link = link_proc.stdout.strip()
+            except Exception as e:
+                log(f"rclone link warning: {e}")
+
+        return {
+            "success": True,
+            "filename": filename,
+            "remote_target": remote_target,
+            "drive_link": drive_link,
+            "message": f"Uploaded '{filename}' to {remote_target}",
+        }
+    except Exception as e:
+        return {"success": False, "error": f"PDF upload failed: {e}"}
+
+
+# -----------------------------------------------------------------------------
+# One-Way Telegram Group Integration ("Ler")
+# -----------------------------------------------------------------------------
+
+def format_telegram_message(
+    title: str,
+    url: str,
+    tags: Any = None,
+    description: str = "",
+) -> str:
+    """Format a bookmark into an HTML message for Telegram Bot sendMessage."""
+    safe_title = html.escape((title or url or "Bookmark").strip())
+    safe_url = html.escape((url or "").strip())
+
+    if isinstance(tags, str):
+        tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+    elif isinstance(tags, list):
+        tag_list = [str(t).strip() for t in tags if str(t).strip()]
+    else:
+        tag_list = []
+
+    lines = [f"🔖 <b>{safe_title}</b>", safe_url]
+    if tag_list:
+        safe_tags = ", ".join(html.escape(t) for t in tag_list)
+        lines.append(f"🏷️ <i>{safe_tags}</i>")
+    if description and description.strip():
+        lines.append(f"📝 {html.escape(description.strip())}")
+    return "\n".join(lines)
+
+
+def telegram_api_request(
+    bot_token: str,
+    method: str,
+    payload: Optional[Dict[str, Any]] = None,
+    api_base: str = "https://api.telegram.org",
+) -> Dict[str, Any]:
+    """Call Telegram Bot API via stdlib urllib.request."""
+    token = (bot_token or "").strip()
+    if not token:
+        raise ValueError("Telegram Bot Token is required.")
+
+    endpoint = f"{api_base.rstrip('/')}/bot{token}/{method}"
+    if payload is not None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+    else:
+        req = urllib.request.Request(endpoint, method="GET")
+
+    with urllib.request.urlopen(req, timeout=12.0) as resp:
+        raw = resp.read().decode("utf-8")
+        return json.loads(raw)
+
+
+TELEGRAM_CHATS_CACHE_FILE = os.path.expanduser("~/.config/fzl-emacs-buku/telegram_chats.json")
+
+
+def normalize_telegram_group_name(name: str) -> str:
+    """Normalize a Telegram group name or telegr-g-<name> suffix for fuzzy matching."""
+    raw = (name or "").strip()
+    if not raw:
+        return ""
+    ascii_str = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "", ascii_str.lower())
+
+
+def load_telegram_chats_cache(cache_file: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    path = cache_file or TELEGRAM_CHATS_CACHE_FILE
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception as e:
+            log(f"Failed to load telegram chats cache: {e}")
+    return {}
+
+
+def save_telegram_chats_cache(chats_by_id: Dict[str, Dict[str, Any]], cache_file: Optional[str] = None) -> None:
+    path = cache_file or TELEGRAM_CHATS_CACHE_FILE
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(chats_by_id, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        log(f"Failed to save telegram chats cache: {e}")
+
+
+def fetch_and_cache_telegram_chats(
+    bot_token: str,
+    cache_file: Optional[str] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Fetch recent chats from Bot API getUpdates and merge into persistent cache."""
+    cached = load_telegram_chats_cache(cache_file)
+    res = telegram_api_request(bot_token, "getUpdates", {"limit": 100})
+    if not res.get("ok"):
+        raise RuntimeError(res.get("description") or "Telegram API error")
+
+    for upd in res.get("result", []):
+        for key in ("message", "edited_message", "channel_post", "my_chat_member", "chat_member"):
+            obj = upd.get(key)
+            if isinstance(obj, dict) and isinstance(obj.get("chat"), dict):
+                chat = obj["chat"]
+                cid = str(chat.get("id", ""))
+                if cid:
+                    cached[cid] = {
+                        "id": cid,
+                        "title": chat.get("title") or chat.get("username") or chat.get("first_name") or cid,
+                        "type": chat.get("type", "unknown"),
+                    }
+
+    save_telegram_chats_cache(cached, cache_file)
+    return cached
+
+
+def _match_chat_by_name(chats_by_id: Dict[str, Dict[str, Any]], target_name: str) -> Optional[Dict[str, Any]]:
+    raw_target = (target_name or "").strip().lower()
+    norm_target = normalize_telegram_group_name(target_name)
+    if not raw_target and not norm_target:
+        return None
+
+    # 1. Exact case-insensitive title match (prefer group/supergroup/channel)
+    for chat in chats_by_id.values():
+        title = (chat.get("title") or "").strip().lower()
+        if title == raw_target:
+            return chat
+
+    # 2. Normalized alphanumeric match (e.g. "tools-infra" == "Tools Infra")
+    for chat in chats_by_id.values():
+        if normalize_telegram_group_name(chat.get("title") or "") == norm_target:
+            return chat
+    return None
+
+
+def resolve_telegram_chat_by_name(
+    bot_token: str,
+    target_group_name: str,
+    cache_file: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Resolve a Telegram group Chat ID by group name (cache first, then live getUpdates)."""
+    cached = load_telegram_chats_cache(cache_file)
+    matched = _match_chat_by_name(cached, target_group_name)
+    if matched:
+        return matched
+
+    refreshed = fetch_and_cache_telegram_chats(bot_token, cache_file)
+    return _match_chat_by_name(refreshed, target_group_name)
+
+
+def handle_telegram_detect_chats(data: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = load_user_config()
+    bot_token = (data.get("bot_token") or cfg.get("telegram_bot_token") or "").strip()
+    target_name = (data.get("target_group_name") or "Ler").strip()
+    cache_file = data.get("telegram_cache_file")
+
+    if not bot_token:
+        return {"success": False, "error": "Telegram Bot Token is required."}
+
+    try:
+        chats_by_id = fetch_and_cache_telegram_chats(bot_token, cache_file)
+        chats = list(chats_by_id.values())
+        matched = _match_chat_by_name(chats_by_id, target_name)
+        if not matched:
+            matched = next(
+                (c for c in chats if c.get("type") in ("group", "supergroup", "channel")),
+                chats[0] if chats else None,
+            )
+
+        return {
+            "success": True,
+            "chats": chats,
+            "recommended_chat": matched,
+            "count": len(chats),
+        }
+    except Exception as e:
+        return {"success": False, "error": f"Failed to detect Telegram chats: {e}"}
+
+
+def handle_send_telegram(data: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = load_user_config()
+    bot_token = (data.get("bot_token") or cfg.get("telegram_bot_token") or "").strip()
+    fallback_chat_id = str(data.get("chat_id") or cfg.get("telegram_chat_id") or "").strip()
+    cache_file = data.get("telegram_cache_file")
+
+    if not bot_token:
+        return {"success": False, "error": "Telegram Bot Token is not configured. Set it in Extension Settings."}
+
+    raw_groups = data.get("target_groups")
+    target_groups: List[str] = []
+    if isinstance(raw_groups, list):
+        target_groups = [str(g).strip() for g in raw_groups if str(g).strip()]
+    elif data.get("target_group_name"):
+        target_groups = [str(data.get("target_group_name")).strip()]
+
+    resolved_targets: List[Dict[str, str]] = []
+    resolution_errors: List[str] = []
+    if target_groups:
+        for grp in target_groups:
+            try:
+                matched = resolve_telegram_chat_by_name(bot_token, grp, cache_file)
+                if matched:
+                    resolved_targets.append({"id": str(matched["id"]), "title": matched.get("title") or grp})
+                else:
+                    resolution_errors.append(
+                        f"Telegram group '{grp}' not found. Add the bot to '{grp}' and send a message there first."
+                    )
+            except Exception as e:
+                resolution_errors.append(f"Failed resolving group '{grp}': {e}")
+    elif fallback_chat_id:
+        resolved_targets.append({"id": fallback_chat_id, "title": fallback_chat_id})
+    else:
+        return {"success": False, "error": "Telegram Chat ID or telegr-g-<group> tag is required."}
+
+    if not resolved_targets:
+        return {"success": False, "error": resolution_errors[0] if resolution_errors else "No target Telegram group resolved."}
+
+    items = data.get("bookmarks")
+    if not isinstance(items, list) or len(items) == 0:
+        url = (data.get("url") or "").strip()
+        if not url:
+            return {"success": False, "error": "Bookmark URL is required."}
+        items = [{
+            "title": data.get("title") or url,
+            "url": url,
+            "tags": data.get("tags") or [],
+            "description": data.get("description") or "",
+        }]
+
+    sent = 0
+    errors: List[str] = list(resolution_errors)
+    sent_groups: List[str] = []
+    for target in resolved_targets:
+        group_sent = 0
+        for item in items:
+            url = (item.get("url") or "").strip()
+            if not url:
+                continue
+            text = format_telegram_message(
+                title=item.get("title") or url,
+                url=url,
+                tags=item.get("tags"),
+                description=item.get("description") or "",
+            )
+            try:
+                res = telegram_api_request(
+                    bot_token,
+                    "sendMessage",
+                    {
+                        "chat_id": target["id"],
+                        "text": text,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": False,
+                    },
+                )
+                if res.get("ok"):
+                    sent += 1
+                    group_sent += 1
+                else:
+                    errors.append(res.get("description") or "Telegram sendMessage failed")
+            except Exception as e:
+                errors.append(str(e))
+        if group_sent > 0:
+            sent_groups.append(target["title"])
+
+    if sent == 0 and errors:
+        return {"success": False, "error": f"Telegram send failed: {errors[0]}"}
+
+    groups_label = ", ".join(sent_groups) if sent_groups else "Telegram"
+    return {
+        "success": True,
+        "sent_count": sent,
+        "sent_groups": sent_groups,
+        "errors": errors,
+        "message": f"Sent {sent} link{'s' if sent != 1 else ''} to {groups_label}!",
+    }
+
+
+# -----------------------------------------------------------------------------
 # Native Messaging stdio Loop
 # -----------------------------------------------------------------------------
 
@@ -642,6 +1541,24 @@ def dispatch_message(msg: Dict[str, Any]) -> Dict[str, Any]:
         return handle_update_bookmark(msg)
     elif action == "open_in_emacs" or action == "emacs":
         return handle_open_in_emacs(msg)
+    elif action == "detect_browsers":
+        return handle_detect_browsers(msg)
+    elif action == "list_webapps":
+        return handle_list_webapps(msg)
+    elif action == "create_webapp":
+        return handle_create_webapp(msg)
+    elif action == "delete_webapp":
+        return handle_delete_webapp(msg)
+    elif action == "launch_webapp":
+        return handle_launch_webapp(msg)
+    elif action == "rclone_status":
+        return handle_rclone_status(msg)
+    elif action == "upload_pdf_gdrive":
+        return handle_upload_pdf_gdrive(msg)
+    elif action == "telegram_detect_chats":
+        return handle_telegram_detect_chats(msg)
+    elif action == "send_telegram":
+        return handle_send_telegram(msg)
     else:
         return {"success": False, "error": f"Unknown action: {action}"}
 

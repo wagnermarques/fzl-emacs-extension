@@ -52,6 +52,9 @@
       <button class="nav-tab" data-tab="tabBatch">
         <span class="tab-icon">📑</span> Batch Tabs
       </button>
+      <button class="nav-tab" data-tab="tabWebApps">
+        <span class="tab-icon">🖥️</span> Web Apps
+      </button>
       <button class="nav-tab" data-tab="tabEmacs">
         <span class="tab-icon">⚡</span> Emacs Hub
       </button>
@@ -98,12 +101,26 @@
           <textarea id="pageComment" rows="2" placeholder="Notes, quote or summary..."></textarea>
         </div>
 
+        <div id="pdfDriveOptionBox" class="pdf-drive-box hidden">
+          <label class="checkbox-row pdf-drive-check">
+            <input type="checkbox" id="chkUploadPdfDrive">
+            <span>☁️ Save PDF copy to Google Drive</span>
+          </label>
+          <div class="pdf-drive-meta">
+            <span id="pdfDriveDestLabel" class="pdf-drive-dest truncate">Destination: not configured</span>
+            <button type="button" id="btnOpenPdfDriveSettings" class="btn btn-link">⚙️ Configure</button>
+          </div>
+        </div>
+
         <div class="form-actions">
           <button type="submit" id="btnSaveBookmark" class="btn btn-primary">
             💾 <span id="btnSaveText">Save to Buku</span>
           </button>
+          <button type="button" id="btnCreateWebAppFromPage" class="btn btn-secondary" title="Create Linux Web App (.desktop) for GNOME, KDE, XFCE, LXDE & LXQt">
+            🖥️ Web App
+          </button>
           <button type="button" id="btnAddViaEmacs" class="btn btn-secondary" title="Open add prompt in Emacs">
-            🟣 Open in Emacs
+            🟣 Emacs
           </button>
         </div>
       </form>
@@ -199,6 +216,9 @@
               <button type="button" id="btnCopyAllGroupUrls" class="btn btn-small btn-secondary" title="Copy all URLs in group to clipboard">
                 📋 Copy All
               </button>
+              <button type="button" id="btnSendGroupToTelegram" class="btn btn-small btn-secondary" title="Send URLs in this group to your Telegram group">
+                ✈️ Telegram
+              </button>
             </div>
           </div>
 
@@ -245,7 +265,59 @@
       </div>
     </section>
 
-    <!-- Tab 4: Emacs Hub -->
+    <!-- Tab 4: Linux Web Apps (.desktop Shortcuts) -->
+    <section id="tabWebApps" class="tab-panel">
+      <div class="webapps-env-bar">
+        <span id="webappDeBadge" class="badge" title="Detected Linux Desktop Environment">DE: detecting...</span>
+        <span class="webapps-compat-hint" title="Creates freedesktop .desktop entries with --app, --class, StartupWMClass & cache refresh">GNOME · KDE · XFCE · LXDE · LXQt</span>
+      </div>
+
+      <form id="createWebAppForm" class="form-layout webapps-form">
+        <div class="form-row-2col">
+          <div class="form-group">
+            <label for="webappName">App Name</label>
+            <input type="text" id="webappName" placeholder="e.g. Gemini" required>
+          </div>
+          <div class="form-group">
+            <label for="webappBrowserSelect">Browser (--app)</label>
+            <select id="webappBrowserSelect" title="Chromium-based browser used to launch this Web App">
+              <option value="">Auto-detect...</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="webappUrl">URL</label>
+          <input type="url" id="webappUrl" placeholder="https://..." required>
+        </div>
+
+        <div class="form-group">
+          <label for="webappIconUrl">Custom Icon URL (optional — auto-fetches favicon by default)</label>
+          <input type="url" id="webappIconUrl" placeholder="https://example.com/icon.png">
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="webappDesktopShortcut">
+          <span>Also create shortcut on Desktop (<code>~/Desktop</code>)</span>
+        </label>
+
+        <div class="form-actions">
+          <button type="submit" id="btnCreateWebApp" class="btn btn-primary btn-block">
+            🖥️ Create Web App Shortcut
+          </button>
+        </div>
+      </form>
+
+      <div class="webapps-list-header">
+        <h3>Installed Web Apps (<span id="webappsCountBadge">0</span>)</h3>
+        <button type="button" id="btnRefreshWebApps" class="btn btn-link">↻ Refresh</button>
+      </div>
+      <div id="webappsList" class="webapps-list">
+        <div class="empty-state">No FZL Web Apps created yet.</div>
+      </div>
+    </section>
+
+    <!-- Tab 5: Emacs Hub -->
     <section id="tabEmacs" class="tab-panel">
       <div class="hub-status-card">
         <div class="hub-status-header">

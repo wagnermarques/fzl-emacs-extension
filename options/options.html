@@ -95,6 +95,84 @@
         </div>
       </section>
 
+      <!-- Section 3b: Google Drive PDF Backup (via rclone) -->
+      <section class="card">
+        <h2>☁️ Google Drive PDF Backup (rclone)</h2>
+        <p class="card-desc">Automatically upload PDF bookmarks to an existing Google Drive folder via <code>rclone</code>.</p>
+
+        <div class="form-group">
+          <label for="gdriveRcloneDest">Google Drive Destination Folder (<code>remote:folder</code>)</label>
+          <div class="input-with-reset">
+            <input type="text" id="gdriveRcloneDest" placeholder="e.g. gdrive:Bookmarks/PDFs">
+            <button type="button" id="btnDetectRclone" class="btn btn-small btn-secondary" title="Detect configured rclone remotes">Detect Remotes</button>
+          </div>
+          <span id="rcloneDetectHint" class="field-hint">Use your existing <code>rclone</code> remote and folder path, e.g. <code>gdrive:Artigos/PDFs</code>.</span>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col-half">
+            <label for="pdfGdriveMode">PDF Upload Behavior</label>
+            <select id="pdfGdriveMode">
+              <option value="auto">Auto (Check upload automatically for PDFs)</option>
+              <option value="ask">Ask (Show option unchecked by default)</option>
+              <option value="off">Off (Disabled)</option>
+            </select>
+          </div>
+
+          <div class="form-group col-half">
+            <label for="pdfAutoTag">Auto Tag for PDFs</label>
+            <input type="text" id="pdfAutoTag" placeholder="pdf">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col-half">
+            <label for="rcloneBin">rclone Binary Path</label>
+            <input type="text" id="rcloneBin" placeholder="rclone">
+          </div>
+          <div class="form-group col-half" style="display:flex;align-items:flex-end;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:8px;">
+              <input type="checkbox" id="pdfSaveDriveLink" checked>
+              <span>Save Google Drive link in Buku description</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3c: One-Way Telegram Group Sync -->
+      <section class="card">
+        <h2>✈️ Telegram Group Sync (<code>telegr-g-&lt;group&gt;</code>)</h2>
+        <p class="card-desc">Any bookmark tag formatted as <code>telegr-g-&lt;groupname&gt;</code> (e.g. <code>telegr-g-ler</code>) automatically forwards the link to that Telegram group. You can also set a default fallback group below.</p>
+
+        <div class="form-group">
+          <label for="telegramBotToken">Telegram Bot Token (from <code>@BotFather</code>)</label>
+          <input type="password" id="telegramBotToken" placeholder="123456789:ABCdefGHIjklMNOpqrsTUVwxyz" autocomplete="off">
+          <span class="field-hint">Add your bot to the <strong>Ler</strong> group, send any message there, then click <strong>Detect "Ler" Group</strong> below.</span>
+        </div>
+
+        <div class="form-group">
+          <label for="telegramChatId">Telegram Group Chat ID</label>
+          <div class="input-with-reset">
+            <input type="text" id="telegramChatId" placeholder="e.g. -1001234567890">
+            <button type="button" id="btnDetectTelegram" class="btn btn-small btn-secondary" title="Detect groups where your bot recently saw a message">Detect "Ler" Group</button>
+          </div>
+          <span id="telegramDetectHint" class="field-hint">Negative chat ID of your Telegram group (auto-detected via Bot API <code>getUpdates</code>).</span>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col-half">
+            <label for="telegramTriggerTag">Trigger Tag / Group Name</label>
+            <input type="text" id="telegramTriggerTag" placeholder="ler">
+          </div>
+          <div class="form-group col-half" style="display:flex;align-items:flex-end;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:8px;">
+              <input type="checkbox" id="telegramAutoSend" checked>
+              <span>Auto-send when saving with this tag</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
       <!-- Section 4: Live Diagnostics -->
       <section class="card">
         <div class="card-header-action">

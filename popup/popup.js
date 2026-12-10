@@ -28,6 +28,18 @@ let systemStatus = null;
 let groupsSortMode = "alpha"; // "alpha" or "count"
 let currentSelectedGroup = null;
 let currentGroupBookmarks = [];
+let pdfDriveSettings = {
+  gdriveRcloneDest: "",
+  pdfGdriveMode: "auto",
+  pdfAutoTag: "pdf",
+  pdfSaveDriveLink: true,
+};
+let telegramSettings = {
+  telegramBotToken: "",
+  telegramChatId: "",
+  telegramTriggerTag: "ler",
+  telegramAutoSend: true,
+};
 
 // DOM Elements
 const toastBar = document.getElementById("toastBar");
@@ -51,7 +63,12 @@ const pageTags = document.getElementById("pageTags");
 const pageComment = document.getElementById("pageComment");
 const btnSaveBookmark = document.getElementById("btnSaveBookmark");
 const btnSaveText = document.getElementById("btnSaveText");
+const btnCreateWebAppFromPage = document.getElementById("btnCreateWebAppFromPage");
 const btnAddViaEmacs = document.getElementById("btnAddViaEmacs");
+const pdfDriveOptionBox = document.getElementById("pdfDriveOptionBox");
+const chkUploadPdfDrive = document.getElementById("chkUploadPdfDrive");
+const pdfDriveDestLabel = document.getElementById("pdfDriveDestLabel");
+const btnOpenPdfDriveSettings = document.getElementById("btnOpenPdfDriveSettings");
 const alreadyBookmarkedAlert = document.getElementById("alreadyBookmarkedAlert");
 const existingIndex = document.getElementById("existingIndex");
 const existingTagsText = document.getElementById("existingTagsText");
@@ -86,6 +103,7 @@ const groupDetailTitle = document.getElementById("groupDetailTitle");
 const groupDetailCountBadge = document.getElementById("groupDetailCountBadge");
 const btnOpenAllGroupUrls = document.getElementById("btnOpenAllGroupUrls");
 const btnCopyAllGroupUrls = document.getElementById("btnCopyAllGroupUrls");
+const btnSendGroupToTelegram = document.getElementById("btnSendGroupToTelegram");
 const groupUrlsSearchBox = document.getElementById("groupUrlsSearchBox");
 const btnClearGroupUrlsSearch = document.getElementById("btnClearGroupUrlsSearch");
 const groupBookmarksList = document.getElementById("groupBookmarksList");
@@ -99,7 +117,20 @@ const btnBatchSelectAll = document.getElementById("btnBatchSelectAll");
 const btnBatchDeselectAll = document.getElementById("btnBatchDeselectAll");
 const btnSaveBatchTabs = document.getElementById("btnSaveBatchTabs");
 
-// Tab 4 Elements
+// Tab 4: Web Apps Elements
+const webappDeBadge = document.getElementById("webappDeBadge");
+const createWebAppForm = document.getElementById("createWebAppForm");
+const webappName = document.getElementById("webappName");
+const webappBrowserSelect = document.getElementById("webappBrowserSelect");
+const webappUrl = document.getElementById("webappUrl");
+const webappIconUrl = document.getElementById("webappIconUrl");
+const webappDesktopShortcut = document.getElementById("webappDesktopShortcut");
+const btnCreateWebApp = document.getElementById("btnCreateWebApp");
+const webappsCountBadge = document.getElementById("webappsCountBadge");
+const btnRefreshWebApps = document.getElementById("btnRefreshWebApps");
+const webappsList = document.getElementById("webappsList");
+
+// Tab 5 Elements
 const hubEmacsStatusBadge = document.getElementById("hubEmacsStatusBadge");
 const hubDbPath = document.getElementById("hubDbPath");
 const hubTotalBookmarks = document.getElementById("hubTotalBookmarks");
@@ -383,6 +414,8 @@ function activateTab(targetId) {
 
   if (targetId === "tabBatch" && isExtensionEnv) {
     loadWindowTabs();
+  } else if (targetId === "tabWebApps" && isExtensionEnv) {
+    loadWebAppsTab();
   } else if (targetId === "tabSearch" && !isWebPWA) {
     setTimeout(() => searchBox.focus(), 100);
   } else if (targetId === "tabGroups") {
@@ -644,11 +677,39 @@ async function init() {
   setupEventListeners();
   setupThemeToggle();
 
-  // Load theme preference without clobbering mode classes
+  // Load theme & PDF Google Drive preferences without clobbering mode classes
   if (isExtensionEnv && browserAPI.storage?.local) {
-    browserAPI.storage.local.get({ theme: "dark" }, (items) => {
-      applyTheme(items.theme);
-    });
+    browserAPI.storage.local.get(
+      {
+        theme: "dark",
+        gdriveRcloneDest: "",
+        pdfGdriveMode: "auto",
+        pdfAutoTag: "pdf",
+        pdfSaveDriveLink: true,
+        telegramBotToken: "",
+        telegramChatId: "",
+        telegramTriggerTag: "ler",
+        telegramAutoSend: true,
+      },
+      (items) => {
+        applyTheme(items.theme);
+        pdfDriveSettings = {
+          gdriveRcloneDest: (items.gdriveRcloneDest || "").trim(),
+          pdfGdriveMode: items.pdfGdriveMode || "auto",
+          pdfAutoTag: (items.pdfAutoTag ?? "pdf").trim(),
+          pdfSaveDriveLink: items.pdfSaveDriveLink !== false,
+        };
+        telegramSettings = {
+          telegramBotToken: (items.telegramBotToken || "").trim(),
+          telegramChatId: (items.telegramChatId || "").trim(),
+          telegramTriggerTag: (items.telegramTriggerTag || "ler").trim(),
+          telegramAutoSend: items.telegramAutoSend !== false,
+        };
+        if (pageUrl && pageUrl.value) {
+          updatePdfDriveBox(pageUrl.value);
+        }
+      }
+    );
   } else {
     try {
       applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || "dark");
@@ -750,6 +811,7 @@ async function loadCurrentTab() {
     currentTabInfo = tabs[0];
     pageTitle.value = currentTabInfo.title || "";
     pageUrl.value = currentTabInfo.url || "";
+    updatePdfDriveBox(pageUrl.value);
 
     // Check if already bookmarked
     if (currentTabInfo.url && !currentTabInfo.url.startsWith("chrome://")) {
@@ -778,8 +840,8 @@ async function handleSaveBookmark(e) {
   e.preventDefault();
   const url = pageUrl.value.trim();
   const title = pageTitle.value.trim();
-  const tags = pageTags.value.trim();
-  const comment = pageComment.value.trim();
+  let tags = pageTags.value.trim();
+  let comment = pageComment.value.trim();
 
   if (!url) {
     showToast("URL is required!", "error");
@@ -790,6 +852,43 @@ async function handleSaveBookmark(e) {
   btnSaveText.textContent = "Saving...";
 
   try {
+    if (
+      !isWebPWA &&
+      chkUploadPdfDrive &&
+      chkUploadPdfDrive.checked &&
+      pdfDriveOptionBox &&
+      !pdfDriveOptionBox.classList.contains("hidden")
+    ) {
+      btnSaveText.textContent = "Uploading PDF to Drive...";
+      const uploadRes = await sendToBackend("upload_pdf_gdrive", {
+        url,
+        title,
+      });
+
+      if (uploadRes && uploadRes.drive_link && pdfDriveSettings.pdfSaveDriveLink) {
+        const linkLine = `Google Drive: ${uploadRes.drive_link}`;
+        if (!comment.includes(uploadRes.drive_link)) {
+          comment = comment ? `${comment}\n${linkLine}` : linkLine;
+          pageComment.value = comment;
+        }
+      }
+
+      if (pdfDriveSettings.pdfAutoTag) {
+        const tagList = tags
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+        if (!tagList.includes(pdfDriveSettings.pdfAutoTag)) {
+          tagList.push(pdfDriveSettings.pdfAutoTag);
+          tags = tagList.join(", ");
+          pageTags.value = tags;
+        }
+      }
+
+      showToast(uploadRes.message || "PDF uploaded to Google Drive!", "success", 3000);
+      btnSaveText.textContent = "Saving to Buku...";
+    }
+
     const res = await sendToBackend("add_bookmark", {
       url,
       title,
@@ -801,6 +900,27 @@ async function handleSaveBookmark(e) {
       showToast(res.message || "Bookmark updated!", "success");
     } else {
       showToast("Bookmark added to Buku!", "success");
+    }
+
+    const tgGroups = extractTelegramGroupNames(tags);
+    const hasDefaultTg = Boolean(telegramSettings.telegramChatId && hasTelegramTriggerTag(tags));
+    if (!isWebPWA && telegramSettings.telegramAutoSend && (tgGroups.length > 0 || hasDefaultTg)) {
+      if (!telegramSettings.telegramBotToken) {
+        showToast("Saved! Configure Telegram Bot Token in ⚙️ Settings to auto-send.", "info", 4000);
+      } else {
+        try {
+          const tgRes = await sendToBackend("send_telegram", {
+            url,
+            title,
+            tags,
+            description: comment,
+            target_groups: tgGroups.length > 0 ? tgGroups : undefined,
+          });
+          showToast(tgRes.message || "Sent to Telegram!", "info", 2800);
+        } catch (tgErr) {
+          showToast("Saved to Buku, Telegram send failed: " + tgErr.message, "error", 4000);
+        }
+      }
     }
 
     // Refresh active tab badge and bookmarks
@@ -1063,14 +1183,21 @@ function createBookmarkCard(bm, { onTagClick } = {}) {
     showToast("Copied to clipboard!", "info", 2000);
   });
 
-  // 3. Edit tags
+  // 3. Create Linux Web App shortcut
+  const btnWebApp = document.createElement("button");
+  btnWebApp.className = "bm-btn webapp";
+  btnWebApp.innerHTML = "🖥️ App";
+  btnWebApp.title = "Create Linux Web App (.desktop shortcut)";
+  btnWebApp.addEventListener("click", () => openWebAppCreator(bm.title, bm.url));
+
+  // 4. Edit tags
   const btnEdit = document.createElement("button");
   btnEdit.className = "bm-btn edit";
   btnEdit.innerHTML = "✏️ Edit";
   btnEdit.title = "Edit tags or description";
   btnEdit.addEventListener("click", () => promptEditBookmark(bm));
 
-  // 4. Delete
+  // 5. Delete
   const btnDelete = document.createElement("button");
   btnDelete.className = "bm-btn delete";
   btnDelete.innerHTML = "🗑️ Delete";
@@ -1079,6 +1206,53 @@ function createBookmarkCard(bm, { onTagClick } = {}) {
 
   actions.appendChild(btnOpenCurrent);
   actions.appendChild(btnCopy);
+  if (isPdfUrl(bm.url)) {
+    const btnDrive = document.createElement("button");
+    btnDrive.className = "bm-btn gdrive";
+    btnDrive.innerHTML = "☁️ Drive";
+    btnDrive.title = "Upload this PDF to Google Drive via rclone";
+    btnDrive.addEventListener("click", async () => {
+      btnDrive.disabled = true;
+      btnDrive.textContent = "☁️ Uploading...";
+      try {
+        const res = await sendToBackend("upload_pdf_gdrive", {
+          url: bm.url,
+          title: bm.title,
+        });
+        showToast(res.message || "PDF uploaded to Google Drive!", "success", 3500);
+      } catch (err) {
+        showToast("Drive upload error: " + err.message, "error", 4500);
+      } finally {
+        btnDrive.disabled = false;
+        btnDrive.innerHTML = "☁️ Drive";
+      }
+    });
+    actions.appendChild(btnDrive);
+  }
+  actions.appendChild(btnWebApp);
+  const btnTelegram = document.createElement("button");
+  btnTelegram.className = "bm-btn telegram";
+  btnTelegram.innerHTML = "✈️ Telegram";
+  btnTelegram.title = "Send this bookmark to your Telegram group";
+  btnTelegram.addEventListener("click", async () => {
+    btnTelegram.disabled = true;
+    try {
+      const cardGroups = extractTelegramGroupNames((bm.tags || []).join(", "));
+      const res = await sendToBackend("send_telegram", {
+        url: bm.url,
+        title: bm.title,
+        tags: bm.tags || [],
+        description: bm.description || "",
+        target_groups: cardGroups.length > 0 ? cardGroups : undefined,
+      });
+      showToast(res.message || "Sent to Telegram!", "success", 2500);
+    } catch (err) {
+      showToast("Telegram error: " + err.message, "error", 4000);
+    } finally {
+      btnTelegram.disabled = false;
+    }
+  });
+  actions.appendChild(btnTelegram);
   actions.appendChild(btnEdit);
   actions.appendChild(btnDelete);
   card.appendChild(actions);
@@ -1489,6 +1663,19 @@ btnSaveBatchTabs.addEventListener("click", async () => {
       tag: tag,
     });
     showToast(res.message || `Saved ${items.length} tabs to '${tag}'!`, "success");
+    const batchGroups = extractTelegramGroupNames(tag);
+    const hasBatchDefault = Boolean(telegramSettings.telegramChatId && hasTelegramTriggerTag(tag));
+    if (!isWebPWA && telegramSettings.telegramAutoSend && telegramSettings.telegramBotToken && (batchGroups.length > 0 || hasBatchDefault)) {
+      try {
+        const tgRes = await sendToBackend("send_telegram", {
+          bookmarks: items.map((it) => ({ ...it, tags: tag })),
+          target_groups: batchGroups.length > 0 ? batchGroups : undefined,
+        });
+        showToast(tgRes.message || `Forwarded ${items.length} links to Telegram!`, "info", 2800);
+      } catch (tgErr) {
+        showToast("Saved batch, Telegram error: " + tgErr.message, "error", 4000);
+      }
+    }
     await loadBookmarks();
     await loadTags();
     await refreshStatus();
@@ -1689,6 +1876,31 @@ function setupEventListeners() {
     });
   }
 
+  // Tab Groups: Send all in group to Telegram
+  if (btnSendGroupToTelegram) {
+    btnSendGroupToTelegram.addEventListener("click", async () => {
+      if (!currentGroupBookmarks || currentGroupBookmarks.length === 0) {
+        showToast("No bookmarks to send in this group!", "info");
+        return;
+      }
+      const count = currentGroupBookmarks.length;
+      if (count > 1 && !confirm(`Send all ${count} bookmarks in '${currentSelectedGroup}' to your Telegram group?`)) {
+        return;
+      }
+      btnSendGroupToTelegram.disabled = true;
+      try {
+        const res = await sendToBackend("send_telegram", {
+          bookmarks: currentGroupBookmarks,
+        });
+        showToast(res.message || `Sent ${count} links to Telegram!`, "success", 3000);
+      } catch (err) {
+        showToast("Telegram error: " + err.message, "error", 4000);
+      } finally {
+        btnSendGroupToTelegram.disabled = false;
+      }
+    });
+  }
+
   // Tab Groups: Filter bookmarks within selected group
   if (groupUrlsSearchBox && btnClearGroupUrlsSearch) {
     let groupUrlsSearchTimeout = null;
@@ -1711,6 +1923,275 @@ function setupEventListeners() {
       renderGroupBookmarks(currentGroupBookmarks);
       groupUrlsSearchBox.focus();
     });
+  }
+
+  // Web Apps Tab listeners
+  if (btnCreateWebAppFromPage) {
+    btnCreateWebAppFromPage.addEventListener("click", () => {
+      openWebAppCreator(pageTitle.value.trim(), pageUrl.value.trim());
+    });
+  }
+  if (pageUrl) {
+    pageUrl.addEventListener("input", () => updatePdfDriveBox(pageUrl.value));
+  }
+  if (btnOpenPdfDriveSettings) {
+    btnOpenPdfDriveSettings.addEventListener("click", () => {
+      if (isExtensionEnv && browserAPI.runtime?.openOptionsPage) {
+        browserAPI.runtime.openOptionsPage();
+      }
+    });
+  }
+  if (createWebAppForm) {
+    createWebAppForm.addEventListener("submit", handleCreateWebApp);
+  }
+  if (btnRefreshWebApps) {
+    btnRefreshWebApps.addEventListener("click", loadWebAppsTab);
+  }
+}
+
+function extractTelegramGroupNames(tagsStr) {
+  if (!tagsStr) return [];
+  const seen = new Set();
+  const groups = [];
+  tagsStr
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .forEach((tag) => {
+      if (tag.toLowerCase().startsWith("telegr-g-") && tag.length > 9) {
+        const groupName = tag.slice(9).trim();
+        const key = groupName.toLowerCase();
+        if (groupName && !seen.has(key)) {
+          seen.add(key);
+          groups.push(groupName);
+        }
+      }
+    });
+  return groups;
+}
+
+function hasTelegramTriggerTag(tagsStr) {
+  const trigger = (telegramSettings.telegramTriggerTag || "ler").trim().toLowerCase();
+  if (!trigger || !tagsStr) return false;
+  return tagsStr
+    .split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(trigger);
+}
+
+// -----------------------------------------------------------------------------
+// PDF -> Google Drive (rclone) Helpers
+// -----------------------------------------------------------------------------
+
+function isPdfUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    const path = (parsed.pathname || "").toLowerCase();
+    return path.endsWith(".pdf") || /^\/pdf\//.test(path);
+  } catch (e) {
+    return /\.pdf($|[?#])/i.test(url);
+  }
+}
+
+function updatePdfDriveBox(url) {
+  if (!pdfDriveOptionBox || isWebPWA) return;
+  if (!isPdfUrl(url) || pdfDriveSettings.pdfGdriveMode === "off") {
+    pdfDriveOptionBox.classList.add("hidden");
+    return;
+  }
+
+  pdfDriveOptionBox.classList.remove("hidden");
+  const dest = pdfDriveSettings.gdriveRcloneDest;
+  if (dest) {
+    if (pdfDriveDestLabel) pdfDriveDestLabel.textContent = `Folder: ${dest}`;
+    if (chkUploadPdfDrive) {
+      chkUploadPdfDrive.disabled = false;
+      chkUploadPdfDrive.checked = pdfDriveSettings.pdfGdriveMode === "auto";
+    }
+  } else {
+    if (pdfDriveDestLabel) pdfDriveDestLabel.textContent = "Folder not configured yet";
+    if (chkUploadPdfDrive) {
+      chkUploadPdfDrive.checked = false;
+      chkUploadPdfDrive.disabled = true;
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Tab 4: Linux Web Apps (.desktop Shortcuts for GNOME, KDE, XFCE, LXDE, LXQt)
+// -----------------------------------------------------------------------------
+
+function openWebAppCreator(title, url) {
+  activateTab("tabWebApps");
+  if (webappName && title) webappName.value = title;
+  if (webappUrl && url) webappUrl.value = url;
+  if (webappIconUrl) webappIconUrl.value = "";
+}
+
+async function loadWebAppsTab() {
+  if (!isExtensionEnv) return;
+
+  // Pre-fill from current tab if empty
+  if (currentTabInfo) {
+    if (webappName && !webappName.value.trim()) {
+      webappName.value = currentTabInfo.title || "";
+    }
+    if (webappUrl && !webappUrl.value.trim() && currentTabInfo.url && currentTabInfo.url.startsWith("http")) {
+      webappUrl.value = currentTabInfo.url;
+    }
+  }
+
+  try {
+    const res = await sendToBackend("list_webapps");
+    const de = (res.desktop_env || "unknown").toUpperCase();
+    if (webappDeBadge) {
+      webappDeBadge.textContent = `DE: ${de}`;
+      webappDeBadge.className = "badge online";
+    }
+
+    if (webappBrowserSelect) {
+      const prevVal = webappBrowserSelect.value;
+      const browsers = res.browsers || [];
+      webappBrowserSelect.innerHTML = "";
+      if (browsers.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No Chromium browser found";
+        webappBrowserSelect.appendChild(opt);
+      } else {
+        browsers.forEach((b) => {
+          const opt = document.createElement("option");
+          opt.value = b.bin;
+          opt.textContent = `${b.name} (${b.bin})`;
+          webappBrowserSelect.appendChild(opt);
+        });
+        if (prevVal && browsers.some((b) => b.bin === prevVal)) {
+          webappBrowserSelect.value = prevVal;
+        }
+      }
+    }
+
+    const webapps = res.webapps || [];
+    if (webappsCountBadge) webappsCountBadge.textContent = webapps.length;
+    renderWebAppsList(webapps);
+  } catch (err) {
+    if (webappDeBadge) {
+      webappDeBadge.textContent = "Backend offline";
+      webappDeBadge.className = "badge offline";
+    }
+    if (webappsList) {
+      webappsList.innerHTML = `<div class="empty-state">Error loading Web Apps: ${err.message}</div>`;
+    }
+  }
+}
+
+function renderWebAppsList(webapps) {
+  if (!webappsList) return;
+  if (!webapps || webapps.length === 0) {
+    webappsList.innerHTML = `<div class="empty-state">No FZL Web Apps created yet.</div>`;
+    return;
+  }
+
+  webappsList.innerHTML = "";
+  webapps.forEach((app) => {
+    const card = document.createElement("div");
+    card.className = "webapp-card";
+
+    const info = document.createElement("div");
+    info.className = "webapp-card-info";
+
+    const nameEl = document.createElement("div");
+    nameEl.className = "webapp-card-name truncate";
+    nameEl.textContent = app.name;
+    nameEl.title = app.desktop_file || app.slug;
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "webapp-card-meta truncate";
+    metaEl.textContent = `${app.url || app.slug}${app.browser ? ` · ${app.browser}` : ""}`;
+    metaEl.title = app.url || app.desktop_file;
+
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+
+    const actions = document.createElement("div");
+    actions.className = "webapp-card-actions";
+
+    const btnLaunch = document.createElement("button");
+    btnLaunch.type = "button";
+    btnLaunch.className = "bm-btn";
+    btnLaunch.textContent = "🚀 Open";
+    btnLaunch.title = "Launch Web App window";
+    btnLaunch.addEventListener("click", () => handleLaunchWebApp(app.slug));
+
+    const btnRemove = document.createElement("button");
+    btnRemove.type = "button";
+    btnRemove.className = "bm-btn delete";
+    btnRemove.textContent = "🗑️";
+    btnRemove.title = "Remove Web App shortcut";
+    btnRemove.addEventListener("click", () => handleDeleteWebApp(app.slug, app.name));
+
+    actions.appendChild(btnLaunch);
+    actions.appendChild(btnRemove);
+
+    card.appendChild(info);
+    card.appendChild(actions);
+    webappsList.appendChild(card);
+  });
+}
+
+async function handleCreateWebApp(e) {
+  e.preventDefault();
+  const name = webappName.value.trim();
+  const url = webappUrl.value.trim();
+  const browserBin = webappBrowserSelect ? webappBrowserSelect.value : "";
+  const iconUrl = webappIconUrl ? webappIconUrl.value.trim() : "";
+  const desktopShortcut = webappDesktopShortcut ? webappDesktopShortcut.checked : false;
+
+  if (!url) {
+    showToast("URL is required!", "error");
+    return;
+  }
+
+  btnCreateWebApp.disabled = true;
+  btnCreateWebApp.textContent = "Creating .desktop shortcut...";
+
+  try {
+    const res = await sendToBackend("create_webapp", {
+      name,
+      url,
+      browser_bin: browserBin,
+      icon_url: iconUrl,
+      desktop_shortcut: desktopShortcut,
+    });
+    showToast(res.message || `Created Web App '${name}'!`, "success", 3500);
+    await loadWebAppsTab();
+  } catch (err) {
+    showToast("Error: " + err.message, "error", 4500);
+  } finally {
+    btnCreateWebApp.disabled = false;
+    btnCreateWebApp.textContent = "🖥️ Create Web App Shortcut";
+  }
+}
+
+async function handleLaunchWebApp(slug) {
+  try {
+    const res = await sendToBackend("launch_webapp", { slug });
+    showToast(res.message || "Web App launched!", "info", 2000);
+  } catch (err) {
+    showToast("Launch error: " + err.message, "error");
+  }
+}
+
+async function handleDeleteWebApp(slug, name) {
+  if (!confirm(`Remove Web App shortcut '${name}' (${slug}.desktop)?`)) return;
+  try {
+    await sendToBackend("delete_webapp", { slug });
+    showToast(`Removed '${name}'`, "info");
+    await loadWebAppsTab();
+  } catch (err) {
+    showToast("Delete error: " + err.message, "error");
   }
 }
 

@@ -28,6 +28,15 @@ from fzl_buku_native_host import (
     handle_delete_bookmark,
     handle_update_bookmark,
     handle_open_in_emacs,
+    handle_detect_browsers,
+    handle_list_webapps,
+    handle_create_webapp,
+    handle_delete_webapp,
+    handle_launch_webapp,
+    handle_rclone_status,
+    handle_upload_pdf_gdrive,
+    handle_telegram_detect_chats,
+    handle_send_telegram,
     resolve_db_path,
     resolve_buku_bin,
     resolve_emacsclient,
@@ -94,6 +103,18 @@ class BukuRequestHandler(BaseHTTPRequestHandler):
             res = handle_check_url({"url": p_get("url"), "db_path": p_get("db_path")})
             self.send_json_response(200, res)
 
+        elif path == "/api/browsers":
+            res = handle_detect_browsers({})
+            self.send_json_response(200, res)
+
+        elif path == "/api/webapps":
+            res = handle_list_webapps({})
+            self.send_json_response(200 if res.get("success") else 500, res)
+
+        elif path == "/api/rclone/status":
+            res = handle_rclone_status({"rclone_bin": p_get("rclone_bin")})
+            self.send_json_response(200, res)
+
         else:
             self.send_json_response(404, {"success": False, "error": f"Endpoint not found: {self.path}"})
 
@@ -119,6 +140,30 @@ class BukuRequestHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/update":
             res = handle_update_bookmark(data)
+            self.send_json_response(200 if res.get("success") else 400, res)
+
+        elif path == "/api/webapps":
+            res = handle_create_webapp(data)
+            self.send_json_response(200 if res.get("success") else 400, res)
+
+        elif path == "/api/webapps/delete":
+            res = handle_delete_webapp(data)
+            self.send_json_response(200 if res.get("success") else 400, res)
+
+        elif path == "/api/webapps/launch":
+            res = handle_launch_webapp(data)
+            self.send_json_response(200 if res.get("success") else 400, res)
+
+        elif path == "/api/pdf/upload-gdrive":
+            res = handle_upload_pdf_gdrive(data)
+            self.send_json_response(200 if res.get("success") else 400, res)
+
+        elif path == "/api/telegram/detect":
+            res = handle_telegram_detect_chats(data)
+            self.send_json_response(200 if res.get("success") else 400, res)
+
+        elif path == "/api/telegram/send":
+            res = handle_send_telegram(data)
             self.send_json_response(200 if res.get("success") else 400, res)
 
         else:
